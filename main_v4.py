@@ -149,6 +149,7 @@ class BotV4Orchestrator:
         self.known_position_tickets: Set[int] = set()
         self.alerted_news_events: Set[str] = set()
         self._cb_alerted_date: Optional[str] = None
+        self._last_heartbeat_slot: Optional[str] = None
         self._atr_cache: Dict[Tuple[str, str], Tuple[float, float]] = {}
 
         self._stop_event = threading.Event()
@@ -673,7 +674,7 @@ class BotV4Orchestrator:
                 tp=order.tp,
                 risk_usd=order.risk_usd,
                 rr=order.rr_ratio,
-                score=100.0,
+                score=None,
                 archetype_name=order.comment,
                 ticket=ticket,
                 market_price=mkt_p,
@@ -682,6 +683,8 @@ class BotV4Orchestrator:
                 digits=sym_cfg.digits,
                 strategy_type="V4 LIMIT",
                 timeframe=order.timeframe,
+                ttl_minutes=order.ttl_minutes or float(self.settings.get("limit_ttl_minutes", 30.0)),
+                exit_policy_desc=format_exit_policy_desc(order.exit_policy),
             )
             return True
 
@@ -727,6 +730,8 @@ class BotV4Orchestrator:
             archetype_name=order.comment,
             reasons=list(order.reasons),
             risk_usd=order.risk_usd,
+            rr=order.rr_ratio,
+            balance=account.balance,
             strategy_type=f"V4 {order.strategy_name.split('_')[0].upper()}",
             timeframe=order.timeframe,
             exit_policy_desc=format_exit_policy_desc(order.exit_policy),
@@ -741,6 +746,64 @@ class BotV4Orchestrator:
             yesterday = (now_vn - timedelta(days=1)).strftime("%Y-%m-%d")
             if self.daily_reporter.last_daily_report_date != yesterday:
                 self.daily_reporter.send_daily_summary_report(target_date=yesterday)
+
+    # ── Nhịp tim (Heartbeat) mỗi 15 phút theo khung đóng nến M15 ──────────────
+
+    def _maybe_log_heartbeat(
+        self,
+        account: AccountState,
+        open_positions: List[OrderRecord],
+        pending_orders: List[OrderRecord],
+        quotes_map: Dict[str, LiveSymbolQuote],
+        symbol_status: Dict[str, str],
+        now_vn: Optional[datetime] = None,
+    ) -> bool:
+        """Ghi 1 dòng nhịp tim tóm tắt trạng thái tài khoản & 5 tài sản mỗi slot 15 phút (M15)."""
+        cur_vn = now_vn or datetime.now(VN_TZ)
+        slot_min = (cur_vn.minute // 15) * 15
+        slot_key = cur_vn.strftime(f"%Y-%m-%d %H:{slot_min:02d}")
+        if self._last_heartbeat_slot == slot_key:
+            return False
+        self._last_heartbeat_slot = slot_key
+
+        v4_open = [p for p in open_positions if p.magic in BOT_MAGIC_V4_ALL]
+        v4_pend = [o for o in pending_orders if o.magic in BOT_MAGIC_V4_ALL]
+
+        # Tính nhanh tổng rủi ro đang gánh (giống RiskManager)
+        total_risk = 0.0
+        for rec in open_positions:
+            if not self.risk_manager.is_position_risk_free(rec) and rec.sl > 0:
+                q = quotes_map.get(rec.symbol)
+                if q and q.tick_size > 0 and q.tick_value > 0:
+                    total_risk += (abs(rec.price_open - rec.sl) / q.tick_size) * q.tick_value * rec.volume
+        for rec in v4_pend:
+            if rec.sl > 0 and rec.price_open > 0:
+                q = quotes_map.get(rec.symbol)
+                if q and q.tick_size > 0 and q.tick_value > 0:
+                    total_risk += (abs(rec.price_open - rec.sl) / q.tick_size) * q.tick_value * rec.volume
+
+        port_cap = max(
+            account.equity * float(self.settings.get("max_portfolio_risk_percent", 0.15)),
+            float(self.settings.get("small_account_portfolio_floor_usd", 14.50))
+            if account.balance < 250.0
+            else 0.0,
+        )
+        short_names = {
+            "XAUUSDm": "XAU",
+            "USOILm": "OIL",
+            "BTCUSDm": "BTC",
+            "ETHUSDm": "ETH",
+            "JP225m": "JP225",
+        }
+        status_str = " | ".join(
+            f"{short_names.get(s, s)}:{symbol_status.get(s, 'N/A')}" for s in self.active_symbols
+        )
+        self.logger.info(
+            f"💓 [HEARTBEAT {cur_vn.strftime('%H:%M')} VN] "
+            f"Bal=${account.balance:.2f} | Eq=${account.equity:.2f} (DayPnL=${self.risk_manager.daily_pnl:+.2f}) | "
+            f"Open={len(v4_open)} Pend={len(v4_pend)} | Risk=${total_risk:.2f}/${port_cap:.2f} | {status_str}"
+        )
+        return True
 
     # ── Chu kỳ quét thị trường chính (15 giây) ────────────────────────────────
 
@@ -784,54 +847,70 @@ class BotV4Orchestrator:
                 self._cb_alerted_date = today
                 self.notifier.notify_circuit_breaker(dd_msg)
             self.logger.warning(f"🚨 [Drawdown Gate] {dd_msg}")
+            self._maybe_log_heartbeat(
+                account, open_positions, pending_orders, quotes_map,
+                {s: "CB_LOCK" for s in self.active_symbols},
+            )
             return 0
 
-        # Refresh nhẹ danh sách sau khi _manage_pending_limits có thể đã hủy lệnh
-        v4_busy_syms = {
-            p.symbol for p in open_positions if p.magic in BOT_MAGIC_V4_ALL
-        } | {
-            o.symbol for o in pending_orders if o.magic in BOT_MAGIC_V4_ALL
-        }
+        v4_open_syms = {p.symbol for p in open_positions if p.magic in BOT_MAGIC_V4_ALL}
+        v4_pend_syms = {o.symbol for o in pending_orders if o.magic in BOT_MAGIC_V4_ALL}
+        v4_busy_syms = v4_open_syms | v4_pend_syms
 
         is_rollover, rollover_msg = self.session_guardian.is_rollover_window()
         orders_placed = 0
+        symbol_status: Dict[str, str] = {}
 
         for sym in self.active_symbols:
             sym_cfg = get_symbol_config(sym)
             if not sym_cfg.enabled:
+                symbol_status[sym] = "OFF"
                 continue
-            if sym in v4_busy_syms:
+            if sym in v4_open_syms:
+                symbol_status[sym] = "OPEN"
+                continue
+            if sym in v4_pend_syms:
+                symbol_status[sym] = "PEND"
                 continue
 
             is_open, _ = self.session_guardian.is_market_open(sym_cfg)
             if not is_open:
+                symbol_status[sym] = "CLOSED"
                 continue
             if is_rollover and sym_cfg.asset_class != "crypto":
                 self.logger.debug(f"🌙 [{sym}] Bỏ qua cửa sổ Rollover: {rollover_msg}")
+                symbol_status[sym] = "ROLL"
                 continue
 
             in_mon_cd, _ = self.session_guardian.is_monday_open_cooldown(sym_cfg)
             if in_mon_cd:
+                symbol_status[sym] = "MON_CD"
                 continue
 
             in_news, news_reason = self.news_filter.is_news_blackout(sym)
             if in_news:
                 self.logger.debug(f"[{sym}] {news_reason}")
+                symbol_status[sym] = "NEWS"
                 continue
 
             in_loss_cd, _, cd_reason = self.risk_manager.is_in_loss_cooldown(sym)
             if in_loss_cd:
                 self.logger.debug(f"[{sym}] {cd_reason}")
+                symbol_status[sym] = "COOLDOWN"
                 continue
 
             quote = quotes_map.get(sym)
             if not quote:
+                symbol_status[sym] = "NO_QUOTE"
                 continue
             if quote.spread_points > sym_cfg.max_spread_pts:
                 self.logger.info(
                     f"⚠️ [{sym}] Spread {quote.spread_points:.1f} > trần {sym_cfg.max_spread_pts:.1f} pts"
                 )
+                symbol_status[sym] = f"WIDE({quote.spread_points:.0f}p)"
                 continue
+
+            symbol_status[sym] = f"OK({quote.spread_points:.0f}p)"
 
             order = self.router.scan_symbol(
                 mt5_client=self.mt5_client,
@@ -845,10 +924,12 @@ class BotV4Orchestrator:
             if self._execute_strategy_order(order, account, open_positions, pending_orders, quotes_map):
                 orders_placed += 1
                 v4_busy_syms.add(sym)
+                symbol_status[sym] = "PLACED"
                 # Refresh open/pending để các cặp tiếp theo trong cùng chu kỳ thấy rủi ro vừa cộng thêm
                 open_positions = self.mt5_client.get_open_positions()
                 pending_orders = self.mt5_client.get_pending_orders()
 
+        self._maybe_log_heartbeat(account, open_positions, pending_orders, quotes_map, symbol_status)
         return orders_placed
 
     # ── Khởi động & Dừng an toàn ──────────────────────────────────────────────
@@ -869,14 +950,17 @@ class BotV4Orchestrator:
                 f"💼 Tài khoản #{acc.login} ({server_name}) | Bal=${acc.balance:.2f} | Eq=${acc.equity:.2f}"
             )
             if not run_once and not self.dry_run:
-                self.notifier.send_message(
-                    f"🚀 <b>BOT V4 MULTI-ENGINE KHỞI ĐỘNG [{self.env_name.upper()}]</b>\n"
-                    f"━━━━━━━━━━━━━━━━━━━━\n"
-                    f"💼 Tài khoản: <code>#{acc.login}</code> ({server_name})\n"
-                    f"💰 Balance: <code>${acc.balance:.2f}</code> | Equity: <code>${acc.equity:.2f}</code>\n"
-                    f"🎯 5 Tài sản: <code>{', '.join(self.active_symbols)}</code>\n"
-                    f"⚙️ Plugins: PullbackMarket | RetraceLimit(30m) | DonchianBreakout\n"
-                    f"🛡️ Cap: Danh mục $14.50 | Cụm Crypto $8.50 | Tin đỏ -15p/+10p"
+                self.notifier.notify_startup(
+                    env_name=self.env_name,
+                    login=acc.login,
+                    server=server_name,
+                    balance=acc.balance,
+                    equity=acc.equity,
+                    active_symbols=self.active_symbols,
+                    portfolio_cap_usd=float(self.settings.get("small_account_portfolio_floor_usd", 14.50)),
+                    crypto_cap_usd=float(self.settings.get("crypto_cluster_max_risk_usd", 8.50)),
+                    news_before_min=int(self.settings.get("news_pause_before_minutes", 15)),
+                    news_after_min=int(self.settings.get("news_pause_after_minutes", 10)),
                 )
 
         if run_once:

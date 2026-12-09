@@ -177,6 +177,63 @@ class TestV4Orchestrator(unittest.TestCase):
         self.assertEqual(cancelled, [7001])
         self.bot.notifier.notify_news_alert.assert_called_once()
 
+    def test_heartbeat_logs_once_per_15m_slot(self):
+        vn_tz = timezone(timedelta(hours=7))
+        t1 = datetime(2026, 12, 9, 23, 30, 5, tzinfo=vn_tz)
+        t2 = datetime(2026, 12, 9, 23, 35, 0, tzinfo=vn_tz)
+        t3 = datetime(2026, 12, 9, 23, 45, 2, tzinfo=vn_tz)
+        st = {"XAUUSDm": "OK(20p)", "USOILm": "OK(14p)", "BTCUSDm": "OK(640p)", "ETHUSDm": "OK(100p)", "JP225m": "OK(62p)"}
+
+        self.assertTrue(self.bot._maybe_log_heartbeat(self.acc, [], [], {}, st, now_vn=t1))
+        self.assertFalse(self.bot._maybe_log_heartbeat(self.acc, [], [], {}, st, now_vn=t2))
+        self.assertTrue(self.bot._maybe_log_heartbeat(self.acc, [], [], {}, st, now_vn=t3))
+
+    def test_telegram_formatters_clean_html_and_currency(self):
+        sent_messages = []
+        notifier = TelegramNotifier(credentials=None)
+        notifier.send_message = lambda text, **kwargs: (sent_messages.append(text), True)[1]
+
+        notifier.notify_startup("real", 267899463, "Exness-MT5Real39", 69.54, 69.54, ["XAUUSDm", "JP225m"])
+        notifier.notify_limit_placed(
+            symbol="USOILm", direction="BUY", lot=0.01, price=81.500, sl=80.900, tp=83.000,
+            risk_usd=6.0, rr=2.5, score=None, archetype_name="V4_OIL_LIM", ticket=101,
+            market_price=None, balance=69.54, reasons=["Plugin: RetraceLimit", "H1 < 2 ATR"],
+            digits=3, ttl_minutes=30.0, exit_policy_desc="Dời BE khi >= +1.0R -> TP gốc",
+        )
+        notifier.notify_limit_filled(
+            symbol="JP225m", direction="BUY", lot=3.00, price=60161.9, ticket=102,
+            sl=59961.9, tp=60761.9, digits=1, archetype_name="V4_JP225_BRK",
+            reasons=["Phá vỡ Donchian(20)"], risk_usd=3.72, rr=3.0, balance=69.54,
+            strategy_type="V4 DONCHIAN", timeframe="M15",
+            exit_policy_desc="Chandelier H1 2.0 ATR (từ +1.3R)",
+        )
+        notifier.notify_trailing_sl(
+            102, "JP225m", "BUY", 60161.9, 60300.0, 60500.0, "Chandelier <H1>", 1.69, digits=1
+        )
+        notifier.notify_trade_closed(
+            "XAUUSDm", "BUY", 0.01, 3785.0, 3777.0, -8.0, -1.0, "Hit SL", ticket=103, digits=3, archetype_name="V4_XAU_PB"
+        )
+        notifier.notify_daily_summary(
+            "2026-12-09", 3, 2, 1, -2.50, 66.7, 10.0, "JP225m", -8.0, "XAUUSDm", 67.04, 67.04
+        )
+
+        self.assertEqual(len(sent_messages), 6)
+        for msg in sent_messages:
+            self.assertNotIn("4 Trục", msg)
+            self.assertNotIn("Bot V2", msg)
+            self.assertNotIn("$-", msg)
+            self.assertEqual(msg.count("<b>"), msg.count("</b>"))
+            self.assertEqual(msg.count("<code>"), msg.count("</code>"))
+            self.assertEqual(msg.count("<i>"), msg.count("</i>"))
+
+        # JP225m không bị gắn '$' trước điểm chỉ số
+        self.assertIn("60161.9", sent_messages[2])
+        self.assertNotIn("$60161.9", sent_messages[2])
+        self.assertIn("1:3.00", sent_messages[2])
+        self.assertIn("Chandelier &lt;H1&gt;", sent_messages[3])
+        self.assertIn("-$8.00", sent_messages[4])
+        self.assertIn("-$2.50", sent_messages[5])
+
 
 if __name__ == "__main__":
     unittest.main()
