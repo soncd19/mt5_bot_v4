@@ -1,0 +1,258 @@
+# -*- coding: utf-8 -*-
+"""
+Kiểm thử toàn bộ 3 Strategy Plugins V4:
+- PullbackMarketStrategy (XAUUSDm, BTCUSDm PB + E9 + small-balance clamp)
+- RetraceLimitStrategy (USOILm + H1 extension + pre-flight, ETHUSDm 0.10L)
+- DonchianBreakoutStrategy (JP225m 3.00L không cần H4, USOILm, lọc volume & slippage)
+"""
+
+import os
+import sys
+import unittest
+
+import numpy as np
+import pandas as pd
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from config.settings import BOT_MAGIC_V4_BRK, BOT_MAGIC_V4_LIM, BOT_MAGIC_V4_PB, DEFAULT_SETTINGS
+from config.strategy_matrix import EXIT_BRK_CHANDELIER, EXIT_BTC_CHANDELIER, EXIT_HOLD_TO_TP, EXIT_OIL_BE_1R
+from config.symbols import get_symbol_config
+from core.mt5_client import AccountState, LiveSymbolQuote
+from core.risk_manager import RiskManager
+from market.indicators import calculate_atr, calculate_ema
+from strategies.base import MarketDataBundle
+from strategies.donchian_breakout import DonchianBreakoutStrategy
+from strategies.pullback_market import PullbackMarketStrategy
+from strategies.retrace_limit import RetraceLimitStrategy
+
+
+def _make_trend_df(
+    n: int = 100,
+    start: float = 100.0,
+    step: float = 1.0,
+    spread_hl: float = 1.2,
+    vol: float = 1000.0,
+    freq: str = "15min",
+) -> pd.DataFrame:
+    idx = pd.date_range("2026-12-08 00:00:00", periods=n, freq=freq)
+    closes = np.array([start + i * step for i in range(n)], dtype=float)
+    opens = closes - step * 0.5
+    highs = np.maximum(opens, closes) + spread_hl * 0.5
+    lows = np.minimum(opens, closes) - spread_hl * 0.5
+    return pd.DataFrame(
+        {"open": opens, "high": highs, "low": lows, "close": closes, "volume": np.full(n, vol)},
+        index=idx,
+    )
+
+
+def _patch_pullback_last_bar(df: pd.DataFrame, direction: str = "BUY", body_atr_mult: float = 0.8) -> pd.DataFrame:
+    """Điều chỉnh 2 cây nến cuối của chuỗi có xu hướng mạnh để tạo mẫu Pullback EMA21 chuẩn xác."""
+    df = df.copy()
+    e21 = float(calculate_ema(df["close"], 21).iloc[-2])
+    atr = float(calculate_atr(df, 14).iloc[-2])
+    if direction == "BUY":
+        # Nến -2 chọc sát về EMA21
+        df.iloc[-2, df.columns.get_loc("low")] = e21 - 0.10 * atr
+        df.iloc[-2, df.columns.get_loc("high")] = e21 + 0.50 * atr
+        df.iloc[-2, df.columns.get_loc("close")] = e21 + 0.30 * atr
+        df.iloc[-2, df.columns.get_loc("open")] = e21 + 0.40 * atr
+        # Nến -1 bứt phá đóng cửa > EMA21 và > high[-2]
+        o_last = e21 + 0.10 * atr
+        c_last = e21 + (0.60 + body_atr_mult) * atr
+        df.iloc[-1, df.columns.get_loc("open")] = o_last
+        df.iloc[-1, df.columns.get_loc("low")] = e21
+        df.iloc[-1, df.columns.get_loc("close")] = c_last
+        df.iloc[-1, df.columns.get_loc("high")] = c_last + 0.10 * atr
+    else:
+        df.iloc[-2, df.columns.get_loc("high")] = e21 + 0.10 * atr
+        df.iloc[-2, df.columns.get_loc("low")] = e21 - 0.50 * atr
+        df.iloc[-2, df.columns.get_loc("close")] = e21 - 0.30 * atr
+        df.iloc[-2, df.columns.get_loc("open")] = e21 - 0.40 * atr
+        o_last = e21 - 0.10 * atr
+        c_last = e21 - (0.60 + body_atr_mult) * atr
+        df.iloc[-1, df.columns.get_loc("open")] = o_last
+        df.iloc[-1, df.columns.get_loc("high")] = e21
+        df.iloc[-1, df.columns.get_loc("close")] = c_last
+        df.iloc[-1, df.columns.get_loc("low")] = c_last - 0.10 * atr
+    return df
+
+
+class TestV4Strategies(unittest.TestCase):
+    def setUp(self):
+        self.rm = RiskManager(settings=dict(DEFAULT_SETTINGS), state_file=None)
+        self.acc_small = AccountState(
+            login=123456, balance=70.0, equity=70.0, margin=0.0, free_margin=65.0, profit=0.0,
+        )
+        self.acc_mid = AccountState(
+            login=123456, balance=300.0, equity=300.0, margin=0.0, free_margin=280.0, profit=0.0,
+        )
+
+    def test_xau_pullback_market_approves(self):
+        strat = PullbackMarketStrategy(self.rm)
+        df_h4 = _make_trend_df(100, start=2500.0, step=4.0, spread_hl=8.0, freq="4h")
+        df_h1 = _make_trend_df(100, start=2600.0, step=2.5, spread_hl=6.0, freq="1h")
+        df_m15 = _patch_pullback_last_bar(_make_trend_df(100, start=2700.0, step=2.0, spread_hl=4.5), "BUY")
+        last_c = float(df_m15["close"].iloc[-1])
+
+        quote = LiveSymbolQuote(
+            symbol="XAUUSDm", bid=last_c, ask=last_c + 0.20, spread_points=20.0,
+            digits=3, point=0.001, tick_size=0.001, tick_value=0.1,
+            min_lot=0.01, max_lot=100.0, lot_step=0.01,
+        )
+        bundle = MarketDataBundle("XAUUSDm", str(df_m15.index[-1]), df_m15, df_h1, df_h4)
+        order = strat.evaluate(bundle, get_symbol_config("XAUUSDm"), self.acc_small, quote)
+
+        self.assertIsNotNone(order)
+        self.assertEqual(order.direction, "BUY")
+        self.assertEqual(order.order_type, "BUY")
+        self.assertEqual(order.magic, BOT_MAGIC_V4_PB)
+        self.assertEqual(order.rr_ratio, 2.0)
+        self.assertEqual(order.lot, 0.01)
+        self.assertEqual(order.exit_policy, EXIT_HOLD_TO_TP)
+        self.assertEqual(order.comment, "V4_XAU_PB")
+
+    def test_btc_e9_continuation_and_small_balance_sl_clamp(self):
+        strat = PullbackMarketStrategy(self.rm)
+        df_h4 = _make_trend_df(100, start=75000.0, step=180.0, spread_hl=400.0, freq="4h")
+        df_h1 = _make_trend_df(100, start=80000.0, step=120.0, spread_hl=300.0, freq="1h")
+        df_m15 = _make_trend_df(100, start=85000.0, step=110.0, spread_hl=260.0)
+
+        # Tạo nến hồi nông chạm EMA9 (KHÔNG chạm EMA21) -> phải kích hoạt nhánh V4_BTC_E9
+        e9 = float(calculate_ema(df_m15["close"], 9).iloc[-2])
+        atr = float(calculate_atr(df_m15, 14).iloc[-2])
+        # Kéo nến -2 cao hơn EMA21 để không bị hiểu nhầm là pullback EMA21
+        df_m15.iloc[-2, df_m15.columns.get_loc("low")] = e9 + 0.50 * atr
+        df_m15.iloc[-1, df_m15.columns.get_loc("low")] = e9
+        df_m15.iloc[-1, df_m15.columns.get_loc("open")] = e9 + 0.20 * atr
+        df_m15.iloc[-1, df_m15.columns.get_loc("close")] = e9 + 1.00 * atr
+        df_m15.iloc[-1, df_m15.columns.get_loc("high")] = e9 + 1.10 * atr
+
+        last_c = float(df_m15["close"].iloc[-1])
+        quote = LiveSymbolQuote(
+            symbol="BTCUSDm", bid=last_c, ask=last_c + 6.4, spread_points=640.0,
+            digits=2, point=0.01, tick_size=0.01, tick_value=0.01,
+            min_lot=0.01, max_lot=10.0, lot_step=0.01,
+        )
+        bundle = MarketDataBundle("BTCUSDm", str(df_m15.index[-1]), df_m15, df_h1, df_h4)
+        order = strat.evaluate(bundle, get_symbol_config("BTCUSDm"), self.acc_small, quote)
+
+        self.assertIsNotNone(order)
+        self.assertEqual(order.comment, "V4_BTC_E9")
+        self.assertEqual(order.rr_ratio, 3.5)
+        self.assertEqual(order.exit_policy, EXIT_BTC_CHANDELIER)
+        # Tài khoản < $150 luôn kẹp SL <= 650 pts -> Risk <= $6.50
+        self.assertLessEqual(abs(order.price - order.sl), 650.01)
+        self.assertLessEqual(order.risk_usd, 6.51)
+
+    def test_usoil_retrace_limit_and_h1_extension_filter(self):
+        strat = RetraceLimitStrategy(self.rm, retrace_ratio=0.40, ttl_minutes=30.0, rr_ratio=2.5)
+        df_h4 = _make_trend_df(100, start=60.0, step=0.20, spread_hl=0.60, freq="4h")
+        df_h1 = _make_trend_df(100, start=70.0, step=0.05, spread_hl=0.40, freq="1h")
+        df_m15 = _patch_pullback_last_bar(_make_trend_df(100, start=72.0, step=0.08, spread_hl=0.25), "BUY", body_atr_mult=0.9)
+        last_c = float(df_m15["close"].iloc[-1])
+
+        quote = LiveSymbolQuote(
+            symbol="USOILm", bid=last_c, ask=last_c + 0.014, spread_points=14.0,
+            digits=3, point=0.001, tick_size=0.001, tick_value=1.0,
+            min_lot=0.01, max_lot=10.0, lot_step=0.01,
+        )
+        bundle = MarketDataBundle("USOILm", str(df_m15.index[-1]), df_m15, df_h1, df_h4)
+        order = strat.evaluate(bundle, get_symbol_config("USOILm"), self.acc_small, quote)
+
+        self.assertIsNotNone(order)
+        self.assertEqual(order.order_type, "BUY_LIMIT")
+        self.assertEqual(order.magic, BOT_MAGIC_V4_LIM)
+        self.assertEqual(order.ttl_minutes, 30.0)
+        self.assertEqual(order.rr_ratio, 2.5)
+        self.assertEqual(order.exit_policy, EXIT_OIL_BE_1R)
+        self.assertLess(order.price, quote.bid)
+
+        # Kiểm tra bộ lọc giãn H1 (> 2.0 ATR_H1) chặn lệnh
+        df_h1_ext = df_h1.copy()
+        df_h1_ext.iloc[-1, df_h1_ext.columns.get_loc("close")] += 5.0
+        bad_bundle = MarketDataBundle("USOILm", str(df_m15.index[-1]), df_m15, df_h1_ext, df_h4)
+        self.assertIsNone(strat.evaluate(bad_bundle, get_symbol_config("USOILm"), self.acc_small, quote))
+
+        # Kiểm tra pre-flight từ chối nếu Bid đã tụt dưới giá Limit
+        low_quote = LiveSymbolQuote(
+            symbol="USOILm", bid=order.price - 0.05, ask=order.price - 0.036, spread_points=14.0,
+            digits=3, point=0.001, tick_size=0.001, tick_value=1.0,
+            min_lot=0.01, max_lot=10.0, lot_step=0.01,
+        )
+        self.assertIsNone(strat.evaluate(bundle, get_symbol_config("USOILm"), self.acc_small, low_quote))
+
+    def test_eth_retrace_limit_min_lot_0_10(self):
+        strat = RetraceLimitStrategy(self.rm)
+        df_h4 = _make_trend_df(100, start=2100.0, step=8.0, spread_hl=20.0, freq="4h")
+        df_h1 = _make_trend_df(100, start=2300.0, step=5.0, spread_hl=15.0, freq="1h")
+        df_m15 = _patch_pullback_last_bar(_make_trend_df(100, start=2400.0, step=3.0, spread_hl=10.0), "BUY", body_atr_mult=0.9)
+        last_c = float(df_m15["close"].iloc[-1])
+
+        quote = LiveSymbolQuote(
+            symbol="ETHUSDm", bid=last_c, ask=last_c + 1.0, spread_points=100.0,
+            digits=2, point=0.01, tick_size=0.01, tick_value=0.01,
+            min_lot=0.10, max_lot=100.0, lot_step=0.01,
+        )
+        bundle = MarketDataBundle("ETHUSDm", str(df_m15.index[-1]), df_m15, df_h1, df_h4)
+        order = strat.evaluate(bundle, get_symbol_config("ETHUSDm"), self.acc_small, quote)
+
+        self.assertIsNotNone(order)
+        self.assertEqual(order.lot, 0.10)
+        self.assertEqual(order.order_type, "BUY_LIMIT")
+        self.assertEqual(order.exit_policy, EXIT_HOLD_TO_TP)
+        self.assertEqual(order.comment, "V4_ETH_LIM")
+        self.assertLessEqual(order.risk_usd, 5.0)
+
+    def test_jp225_donchian_breakout_without_h4_and_filters(self):
+        strat = DonchianBreakoutStrategy(self.rm)
+        df_h1 = _make_trend_df(100, start=38000.0, step=45.0, spread_hl=80.0, freq="1h")
+        df_m15 = _make_trend_df(100, start=40000.0, step=15.0, spread_hl=50.0, vol=1000.0)
+        # Bơm nến phá vỡ Donchian(20) + volume surge 1.6x
+        don_hi = float(df_m15["high"].iloc[-21:-1].max())
+        atr = float(calculate_atr(df_m15, 14).iloc[-2])
+        df_m15.iloc[-1, df_m15.columns.get_loc("open")] = don_hi - 0.10 * atr
+        df_m15.iloc[-1, df_m15.columns.get_loc("close")] = don_hi + 0.80 * atr
+        df_m15.iloc[-1, df_m15.columns.get_loc("high")] = don_hi + 0.90 * atr
+        df_m15.iloc[-1, df_m15.columns.get_loc("volume")] = 1600.0
+
+        last_c = float(df_m15["close"].iloc[-1])
+        quote = LiveSymbolQuote(
+            symbol="JP225m", bid=last_c, ask=last_c + 6.2, spread_points=62.0,
+            digits=1, point=0.1, tick_size=0.1, tick_value=0.0006204,
+            min_lot=3.00, max_lot=100.0, lot_step=0.01,
+        )
+        # Truyền df_h4=None để xác nhận JP225 Donchian KHÔNG phụ thuộc H4
+        bundle = MarketDataBundle("JP225m", str(df_m15.index[-1]), df_m15, df_h1, df_h4=None)
+        order = strat.evaluate(bundle, get_symbol_config("JP225m"), self.acc_small, quote)
+
+        self.assertIsNotNone(order)
+        self.assertEqual(order.direction, "BUY")
+        self.assertEqual(order.order_type, "BUY")
+        self.assertEqual(order.lot, 3.00)
+        self.assertEqual(order.magic, BOT_MAGIC_V4_BRK)
+        self.assertEqual(order.rr_ratio, 3.0)
+        self.assertEqual(order.exit_policy, EXIT_BRK_CHANDELIER)
+        self.assertEqual(order.comment, "V4_JP225_BRK")
+
+        # Từ chối khi volume yếu (< 1.1x)
+        df_low_vol = df_m15.copy()
+        df_low_vol.iloc[-1, df_low_vol.columns.get_loc("volume")] = 500.0
+        self.assertIsNone(
+            strat.evaluate(MarketDataBundle("JP225m", str(df_low_vol.index[-1]), df_low_vol, df_h1, None),
+                           get_symbol_config("JP225m"), self.acc_small, quote)
+        )
+
+        # Từ chối khi trượt giá live > 0.50 ATR
+        slip_quote = LiveSymbolQuote(
+            symbol="JP225m", bid=last_c + 100.0, ask=last_c + 106.2, spread_points=62.0,
+            digits=1, point=0.1, tick_size=0.1, tick_value=0.0006204,
+            min_lot=3.00, max_lot=100.0, lot_step=0.01,
+        )
+        self.assertIsNone(strat.evaluate(bundle, get_symbol_config("JP225m"), self.acc_small, slip_quote))
+
+
+if __name__ == "__main__":
+    unittest.main()

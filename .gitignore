@@ -1,0 +1,40 @@
+# Thông tin nhạy cảm — KHÔNG commit (mật khẩu MT5, token Telegram)
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Log
+*.log
+logs/
+
+# Output backtest / cache tin tức
+backtest_results/
+news_cache.json
+
+# Thư mục dữ liệu runtime (DrawdownProtector, Cooldown, Open Trades, Trade Log)
+data/
+drawdown_state*.json
+cooldown_state*.json
+open_trades_state*.json
+trade_log*.jsonl
+
+# Model đã train (nếu có lưu ra file)
+*.pkl
+*.joblib
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Lịch sử thay đổi logic nội bộ — không đẩy lên git (xem TOM_TAT_BOT.md mục 10)
+logic_change.txt
+
+# Scratch scripts
+scratch/

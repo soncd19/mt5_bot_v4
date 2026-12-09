@@ -1,0 +1,440 @@
+# -*- coding: utf-8 -*-
+"""
+mt5_bot_v2/core/news_filter.py
+
+Bộ Lọc Tin Tức Kinh Tế Tác Động Mạnh (Economic News Blackout Filter).
+Kế thừa & tinh gọn từ news_filter.py của Bot V1:
+- Tự động đồng bộ lịch kinh tế từ ForexFactory JSON API.
+- Cache cục bộ (4 giờ) để tránh spam request.
+- Quy đổi chuẩn xác múi giờ hệ thống (xử lý triệt để bug lệch 11 tiếng của ForexFactory).
+- Chặn đặt lệnh mới trước 15 phút và sau 10 phút quanh tin High Impact (Đỏ) phù hợp V3 Market M15.
+- Tự động làm mới cache định kỳ mỗi 4 giờ khi bot vận hành dài ngày.
+"""
+
+import os
+import json
+import logging
+import requests
+from datetime import datetime, timezone, timedelta
+from typing import Dict, Any, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+# Danh sách sự kiện kinh tế tác động cực mạnh (High Impact / Critical)
+CRITICAL_NEWS_KEYWORDS = [
+    "Federal Funds Rate",
+    "FOMC Statement",
+    "FOMC Press Conference",
+    "Fed Chair Powell",
+    "Non-Farm Employment",
+    "Nonfarm Payrolls",
+    "CPI",
+    "Core CPI",
+    "PCE Price Index",
+    "Core PCE",
+    "GDP",
+    "Unemployment Rate",
+    "Initial Jobless Claims",
+    "Retail Sales",
+    "ISM Manufacturing",
+    "PPI",
+    "ECB Interest Rate",
+    "ECB Press Conference",
+    "BOE Interest Rate",
+    "Crude Oil Inventories",
+    "EIA Crude Oil",
+    "OPEC",
+]
+
+
+def parse_numerical_value(val: Optional[str]) -> Optional[float]:
+    """
+    Chuyển đổi các định dạng chuỗi số liệu kinh tế sang float:
+    - '0.2%' -> 0.2
+    - '-1.5%' -> -1.5
+    - '150K' -> 150.0
+    - '2.4M' -> 2400.0
+    - '3.5B' -> 3500.0
+    - '325' -> 325.0
+    """
+    if val is None:
+        return None
+    s = str(val).strip().replace(",", "")
+    if not s or s.lower() in ("-", "n/a", "none"):
+        return None
+    mult = 1.0
+    if s.endswith("%"):
+        s = s[:-1].strip()
+    elif s.endswith("K") or s.endswith("k"):
+        s = s[:-1].strip()
+        mult = 1.0  # Đơn vị nghìn (K)
+    elif s.endswith("M") or s.endswith("m"):
+        s = s[:-1].strip()
+        mult = 1000.0  # Chuyển triệu (M) sang nghìn (K)
+    elif s.endswith("B") or s.endswith("b"):
+        s = s[:-1].strip()
+        mult = 1000000.0
+    try:
+        return float(s) * mult
+    except ValueError:
+        return None
+
+
+class NewsFilter:
+    """Bộ lọc tin tức kinh tế đa tài sản cho Bot V2."""
+
+    def __init__(
+        self,
+        cache_dir: str = "data",
+        cache_duration_hours: float = 4.0,
+        pause_before_minutes: int = 15,
+        pause_after_minutes: int = 10,
+        api_url: str = "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+    ):
+        self.cache_dir = cache_dir
+        self.cache_file = os.path.join(cache_dir, "news_cache.json")
+        self.cache_duration = timedelta(hours=cache_duration_hours)
+        self.pause_before_minutes = pause_before_minutes
+        self.pause_after_minutes = pause_after_minutes
+        self.api_url = api_url
+        self.events: List[Dict[str, Any]] = []
+        self._last_refresh_attempt_utc: datetime = datetime.now(timezone.utc)
+
+        os.makedirs(self.cache_dir, exist_ok=True)
+        self._load_or_refresh()
+        self._last_refresh_attempt_utc = datetime.now(timezone.utc)
+
+    def _ensure_fresh_cache(self) -> None:
+        """Tự động làm mới lịch tin định kỳ theo cache_duration khi bot chạy dài ngày (chỉ gọi ở chế độ live)."""
+        now_utc = datetime.now(timezone.utc)
+        if (now_utc - self._last_refresh_attempt_utc) < self.cache_duration:
+            return
+        ok = self.refresh()
+        if ok:
+            self._last_refresh_attempt_utc = now_utc
+        else:
+            # Lùi lịch thử lại sau 15 phút nếu mất mạng để tránh spam HTTP liên tục
+            self._last_refresh_attempt_utc = now_utc - self.cache_duration + timedelta(minutes=15)
+
+    def _load_or_refresh(self) -> None:
+        """Đọc cache nếu còn hạn, ngược lại fetch từ API."""
+        if os.path.exists(self.cache_file):
+            try:
+                mtime = datetime.fromtimestamp(os.path.getmtime(self.cache_file), tz=timezone.utc)
+                if datetime.now(timezone.utc) - mtime < self.cache_duration:
+                    with open(self.cache_file, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    self.events = self._parse_events(data)
+                    logger.info(f"📰 [NewsFilter] Đã tải {len(self.events)} sự kiện từ cache.")
+                    return
+            except Exception as e:
+                logger.warning(f"⚠️ [NewsFilter] Lỗi đọc news_cache: {e}")
+
+        # Thử tải từ API
+        ok = self.refresh()
+        if not ok and os.path.exists(self.cache_file) and not self.events:
+            try:
+                with open(self.cache_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                self.events = self._parse_events(data)
+                logger.info(f"📰 [NewsFilter] Sử dụng lại {len(self.events)} sự kiện từ cache sẵn có.")
+            except Exception as e:
+                logger.warning(f"⚠️ [NewsFilter] Lỗi đọc fallback cache: {e}")
+
+    def refresh(self) -> bool:
+        """Tải dữ liệu mới nhất từ ForexFactory API."""
+        try:
+            resp = requests.get(self.api_url, timeout=6.0)
+            if resp.status_code == 200:
+                raw_data = resp.json()
+                with open(self.cache_file, "w", encoding="utf-8") as f:
+                    json.dump(raw_data, f, ensure_ascii=False, indent=2)
+                self.events = self._parse_events(raw_data)
+                logger.info(f"📰 [NewsFilter] Tải mới thành công {len(self.events)} sự kiện từ ForexFactory.")
+                return True
+            else:
+                logger.warning(f"⚠️ [NewsFilter] API trả mã lỗi HTTP {resp.status_code}")
+        except Exception as e:
+            logger.warning(f"⚠️ [NewsFilter] Không thể tải lịch tin: {e}")
+
+        return False
+
+    def _parse_events(self, raw_data: Any) -> List[Dict[str, Any]]:
+        """Phân tích và chuẩn hóa thời gian sự kiện về UTC."""
+        raw_events = raw_data.get("events", []) if isinstance(raw_data, dict) else (raw_data if isinstance(raw_data, list) else [])
+        parsed = []
+        for ev in raw_events:
+            date_str = ev.get("date")
+            impact = ev.get("impact", "")
+            title = ev.get("title", "")
+            country = ev.get("country", "")
+
+            if not date_str:
+                continue
+
+            try:
+                # Xử lý ISO format có offset (e.g. 2026-10-09T08:30:00-04:00)
+                dt = datetime.fromisoformat(date_str)
+                # Chuyển về UTC timezone-aware
+                dt_utc = dt.astimezone(timezone.utc)
+            except Exception:
+                continue
+
+            # Nhận diện mức độ quan trọng (Critical):
+            # 1. Loại trừ hoàn toàn các sự kiện Low impact hoặc Non-economic holiday
+            # 2. Phải là High impact HOẶC (Medium impact kết hợp keyword vĩ mô thuộc các nước liên quan)
+            impact_clean = impact.lower().strip()
+            country_clean = country.upper().strip()
+            is_low = impact_clean in ("low", "")
+            has_keyword = any(kw.lower() in title.lower() for kw in CRITICAL_NEWS_KEYWORDS)
+            is_relevant_country = country_clean in ("USD", "CAD", "EUR", "GBP", "JPY") or any(
+                k in title.lower() for k in ("oil", "crude", "opec", "energy", "petroleum", "eia")
+            )
+
+            is_high_impact = (not is_low) and (
+                (impact_clean in ("high", "holiday") and is_relevant_country)
+                or (has_keyword and is_relevant_country and impact_clean in ("medium", "high"))
+            )
+
+            forecast_str = str(ev.get("forecast", "") or "").strip()
+            previous_str = str(ev.get("previous", "") or "").strip()
+            actual_str = str(ev.get("actual", "") or "").strip()
+
+            parsed.append({
+                "title": title,
+                "country": country.upper(),
+                "impact": impact,
+                "is_critical": is_high_impact,
+                "time_utc": dt_utc,
+                "forecast": forecast_str,
+                "previous": previous_str,
+                "actual": actual_str,
+                "forecast_val": parse_numerical_value(forecast_str),
+                "previous_val": parse_numerical_value(previous_str),
+                "actual_val": parse_numerical_value(actual_str),
+            })
+
+        return parsed
+
+    def is_news_blackout(
+        self,
+        symbol: str,
+        dt_utc: Optional[datetime] = None,
+    ) -> Tuple[bool, str]:
+        """
+        Kiểm tra xem thời điểm hiện tại có nằm trong vùng cấm giao dịch vì tin hay không.
+        Lọc chính xác theo get_affected_symbols() để tin dầu EIA không chặn oan Vàng/BTC
+        và tin lãi suất CAD không chặn oan Dầu WTI.
+        Trả về: (bị chặn, lý do chi tiết)
+        """
+        if dt_utc is None:
+            self._ensure_fresh_cache()
+            dt_utc = datetime.now(timezone.utc)
+        elif dt_utc.tzinfo is None:
+            dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+
+        sym_upper = symbol.upper()
+
+        for ev in self.events:
+            if not ev.get("is_critical"):
+                continue
+
+            affected = self.get_affected_symbols(ev.get("country", ""), ev.get("title", ""))
+            if sym_upper not in [s.upper() for s in affected]:
+                continue
+
+            ev_time = ev["time_utc"]
+            diff_seconds = (ev_time - dt_utc).total_seconds()
+            diff_minutes = diff_seconds / 60.0
+
+            # Cửa sổ cấm: [-pause_after, +pause_before]
+            # diff_minutes > 0: tin sắp ra (ví dụ 15 phút nữa)
+            # diff_minutes < 0: tin đã ra (ví dụ -5 phút trước)
+            if -self.pause_after_minutes <= diff_minutes <= self.pause_before_minutes:
+                if diff_minutes >= 0:
+                    reason = (
+                        f"🛑 BLACKOUT: Tin đỏ '{ev['title']}' ({ev['country']}) "
+                        f"sắp ra sau {diff_minutes:.0f} phút"
+                    )
+                else:
+                    reason = (
+                        f"🛑 BLACKOUT: Tin đỏ '{ev['title']}' ({ev['country']}) "
+                        f"vừa ra cách đây {abs(diff_minutes):.0f} phút"
+                    )
+                return True, reason
+
+        return False, f"An toàn (Không có tin đỏ trong cửa sổ -{self.pause_after_minutes}p/+{self.pause_before_minutes}p)"
+
+    @staticmethod
+    def get_affected_symbols(country: str, title: str = "") -> List[str]:
+        """
+        Xác định danh sách các cặp giao dịch chính của bot bị ảnh hưởng bởi tin tức:
+        - Tin Năng lượng/Dầu mỏ (EIA, OPEC, Crude, Petroleum...): Chỉ ảnh hưởng USOILm
+        - Tin USD vĩ mô (CPI, NFP, FOMC, Lãi suất, Thất nghiệp...): Ảnh hưởng XAUUSDm, BTCUSDm, ETHUSDm, USOILm
+        - Tin CAD phi-năng-lượng (BOC Rate Statement...): Chỉ ảnh hưởng USDCADm (không chặn oan Dầu WTI)
+        - Tin EUR/GBP/JPY: Ảnh hưởng EURUSDm / GBPUSDm / USDJPYm
+        """
+        c = country.upper()
+        t = title.lower()
+
+        # 1. Nhóm tin năng lượng chuyên biệt (EIA, OPEC, Dầu thô...) -> Chỉ áp dụng cho USOILm
+        if any(k in t for k in ("oil", "crude", "opec", "energy", "petroleum", "eia", "gasoline")):
+            return ["USOILm"]
+
+        # 2. Nhóm tin vĩ mô theo đồng tiền
+        if c == "USD":
+            return ["XAUUSDm", "BTCUSDm", "ETHUSDm", "USOILm", "JP225m"]
+        if c == "CAD":
+            return ["USDCADm"]
+        if c == "EUR":
+            return ["EURUSDm"]
+        if c == "GBP":
+            return ["GBPUSDm"]
+        if c == "JPY":
+            return ["USDJPYm", "JP225m"]
+
+        # Các quốc gia không thuộc rổ giao dịch (CHF, AUD, NZD, CNY...) không ảnh hưởng trực tiếp
+        return []
+
+    def get_upcoming_critical_events(
+        self,
+        within_minutes: float = 30.0,
+        dt_utc: Optional[datetime] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Lấy danh sách các sự kiện tin đỏ sắp diễn ra trong khoảng [0, within_minutes].
+        Trả về danh sách dict chứa: title, country, minutes_left, event_time_utc, affected_symbols, event_key.
+        """
+        if dt_utc is None:
+            self._ensure_fresh_cache()
+            dt_utc = datetime.now(timezone.utc)
+        elif dt_utc.tzinfo is None:
+            dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+
+        upcoming = []
+        for ev in self.events:
+            if not ev.get("is_critical"):
+                continue
+
+            ev_time = ev["time_utc"]
+            diff_minutes = (ev_time - dt_utc).total_seconds() / 60.0
+
+            # Tin sắp ra trong vòng [0, within_minutes]
+            if 0.0 <= diff_minutes <= within_minutes:
+                country = ev.get("country", "USD")
+                title = ev.get("title", "")
+                affected = self.get_affected_symbols(country, title)
+                upcoming.append({
+                    "title": title,
+                    "country": country,
+                    "minutes_left": round(diff_minutes, 1),
+                    "event_time_utc": ev_time,
+                    "affected_symbols": affected,
+                    "event_key": f"{title}_{country}_{ev_time.isoformat()}",
+                    "forecast": ev.get("forecast", ""),
+                    "previous": ev.get("previous", ""),
+                    "actual": ev.get("actual", ""),
+                    "forecast_val": ev.get("forecast_val"),
+                    "previous_val": ev.get("previous_val"),
+                    "actual_val": ev.get("actual_val"),
+                })
+
+        upcoming.sort(key=lambda x: x["minutes_left"])
+        return upcoming
+
+    def get_recent_critical_event(
+        self,
+        symbol: str,
+        within_past_minutes: float = 45.0,
+        dt_utc: Optional[datetime] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Lấy sự kiện tin đỏ gần nhất đã diễn ra trong khoảng [0, within_past_minutes] phút trước.
+        Phục vụ PostNewsDriftEngine đánh giá sau giờ tin ra.
+        """
+        if dt_utc is None:
+            dt_utc = datetime.now(timezone.utc)
+        elif dt_utc.tzinfo is None:
+            dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+
+        sym_upper = symbol.upper()
+        relevant_currencies = ["USD"]
+        if "EUR" in sym_upper:
+            relevant_currencies.append("EUR")
+        if "GBP" in sym_upper:
+            relevant_currencies.append("GBP")
+        if "JPY" in sym_upper:
+            relevant_currencies.append("JPY")
+        if "OIL" in sym_upper:
+            relevant_currencies.extend(["USD", "CAD"])
+
+        candidates = []
+        for ev in self.events:
+            if not ev.get("is_critical"):
+                continue
+            if ev.get("country") not in relevant_currencies:
+                continue
+
+            ev_time = ev["time_utc"]
+            minutes_ago = (dt_utc - ev_time).total_seconds() / 60.0
+
+            if 0.0 <= minutes_ago <= within_past_minutes:
+                country = ev.get("country", "USD")
+                title = ev.get("title", "")
+                affected = self.get_affected_symbols(country, title)
+                if symbol not in affected:
+                    continue
+
+                candidates.append({
+                    "title": title,
+                    "country": country,
+                    "minutes_ago": round(minutes_ago, 1),
+                    "event_time_utc": ev_time,
+                    "forecast": ev.get("forecast", ""),
+                    "previous": ev.get("previous", ""),
+                    "actual": ev.get("actual", ""),
+                    "forecast_val": ev.get("forecast_val"),
+                    "previous_val": ev.get("previous_val"),
+                    "actual_val": ev.get("actual_val"),
+                    "affected_symbols": affected,
+                    "event_key": f"{title}_{country}_{ev_time.isoformat()}",
+                })
+
+        if candidates:
+            candidates.sort(key=lambda x: x["minutes_ago"])
+            return candidates[0]
+
+        return None
+
+    def record_event_actual(
+        self,
+        event_title: str,
+        actual_str: str,
+        event_time_utc: Optional[datetime] = None,
+    ) -> bool:
+        """Cập nhật số liệu actual thực tế cho một sự kiện (nếu cào được từ web/API)."""
+        actual_val = parse_numerical_value(actual_str)
+        updated = False
+        for ev in self.events:
+            if event_title.lower() in ev.get("title", "").lower():
+                if event_time_utc is None or abs((ev["time_utc"] - event_time_utc).total_seconds()) < 3600:
+                    ev["actual"] = actual_str
+                    ev["actual_val"] = actual_val
+                    updated = True
+        return updated
+
+    def get_event_countdown(
+        self,
+        symbol: str,
+        within_minutes: float = 30.0,
+        dt_utc: Optional[datetime] = None,
+    ) -> Optional[Tuple[str, float]]:
+        """
+        Kiểm tra xem symbol cụ thể có tin đỏ sắp ra trong vòng within_minutes hay không.
+        Trả về: (tên sự kiện, số phút còn lại) hoặc None nếu an toàn.
+        """
+        events = self.get_upcoming_critical_events(within_minutes=within_minutes, dt_utc=dt_utc)
+        for ev in events:
+            if symbol.upper() in [s.upper() for s in ev["affected_symbols"]]:
+                return ev["title"], ev["minutes_left"]
+        return None
