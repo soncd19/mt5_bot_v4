@@ -194,7 +194,7 @@ class BotV4Orchestrator:
         if cached and (now - cached[0]) < ttl_seconds:
             return cached[1]
 
-        df = self.mt5_client.get_historical_bars(symbol, timeframe, count=40)
+        df = self.mt5_client.get_closed_bars(symbol, timeframe, count=40)
         if df is None or len(df) < 20:
             return cached[1] if cached else 0.0
         atr_val = float(calculate_atr(df, 14).iloc[-1])

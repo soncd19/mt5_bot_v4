@@ -125,7 +125,7 @@ class PortfolioRouter:
             return None
 
         # 1. Luôn tải M15 trước để short-circuit (~78% chu kỳ không cần tải H1/H4)
-        df_m15 = mt5_client.get_historical_bars(sym, "M15", count=150)
+        df_m15 = mt5_client.get_closed_bars(sym, "M15", count=150)
         if df_m15 is None or len(df_m15) < 60:
             return None
 
@@ -139,7 +139,7 @@ class PortfolioRouter:
             return None
 
         # 2. Chỉ tải H1 (và H4 nếu có plugin yêu cầu H4) khi cây M15 mới tinh vừa đóng
-        df_h1 = mt5_client.get_historical_bars(sym, "H1", count=150)
+        df_h1 = mt5_client.get_closed_bars(sym, "H1", count=150)
         if df_h1 is None or len(df_h1) < 60:
             return None
 
@@ -148,7 +148,7 @@ class PortfolioRouter:
         )
         df_h4 = None
         if needs_h4:
-            df_h4 = mt5_client.get_historical_bars(sym, "H4", count=150)
+            df_h4 = mt5_client.get_closed_bars(sym, "H4", count=150)
             if df_h4 is None or len(df_h4) < 60:
                 return None
 

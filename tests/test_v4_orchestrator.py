@@ -23,7 +23,8 @@ if ROOT not in sys.path:
 
 from config.settings import BOT_MAGIC_V4_LIM, BOT_MAGIC_V4_PB
 from config.strategy_matrix import EXIT_HOLD_TO_TP, EXIT_OIL_BE_1R
-from core.mt5_client import AccountState, LiveSymbolQuote, OrderRecord
+from core.mt5_client import AccountState, LiveSymbolQuote, MT5Client, OrderRecord
+from core.notifier import TelegramNotifier
 from main_v4 import BotV4Orchestrator
 from strategies.base import StrategyOrder
 
@@ -33,8 +34,8 @@ class TestV4Orchestrator(unittest.TestCase):
         self.tmp_dir = tempfile.TemporaryDirectory()
         with patch("core.news_filter.NewsFilter._load_or_refresh", return_value=None):
             self.bot = BotV4Orchestrator(env_name="demo", dry_run=False, data_dir=self.tmp_dir.name)
-        self.bot.notifier = MagicMock()
-        self.bot.mt5_client = MagicMock()
+        self.bot.notifier = MagicMock(spec=TelegramNotifier)
+        self.bot.mt5_client = MagicMock(spec=MT5Client)
         self.bot.mt5_client.lock = self.bot._mt5_lock
         self.bot.mt5_client.is_connected.return_value = True
         self.acc = AccountState(login=123456, balance=70.0, equity=70.0, margin=0.0, free_margin=65.0, profit=0.0)
