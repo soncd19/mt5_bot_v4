@@ -515,7 +515,7 @@ class TelegramNotifier:
         else:
             action_lines.append("• 🛡️ Không có lệnh LIMIT V4 nào đang treo")
         action_lines.append("• 🚫 Tạm ngừng quét đặt lệnh mới (Cửa sổ Blackout -15p/+10p)")
-        action_lines.append("• 👁️ Giám sát bảo vệ vị thế đang chạy (Pre-News Defense <= 10p)")
+        action_lines.append("• 👁️ Giám sát bảo vệ vị thế đang chạy (Pre-News Defense ≤ 10p)")
 
         if actions_taken:
             for act in actions_taken:

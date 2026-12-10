@@ -40,7 +40,7 @@ from config.symbols import get_symbol_config
 from core.daily_reporter import DailyReporter
 from core.mt5_client import AccountState, LiveSymbolQuote, MT5Client, OrderRecord
 from core.news_filter import NewsFilter
-from core.notifier import TelegramNotifier
+from core.notifier import TelegramNotifier, _fmt_usd
 from core.portfolio_router import PortfolioRouter
 from core.position_guardian import PositionGuardian
 from core.risk_manager import RiskManager
@@ -800,7 +800,7 @@ class BotV4Orchestrator:
         )
         self.logger.info(
             f"💓 [HEARTBEAT {cur_vn.strftime('%H:%M')} VN] "
-            f"Bal=${account.balance:.2f} | Eq=${account.equity:.2f} (DayPnL=${self.risk_manager.daily_pnl:+.2f}) | "
+            f"Bal=${account.balance:.2f} | Eq=${account.equity:.2f} (DayPnL={_fmt_usd(self.risk_manager.daily_pnl, signed=True)}) | "
             f"Open={len(v4_open)} Pend={len(v4_pend)} | Risk=${total_risk:.2f}/${port_cap:.2f} | {status_str}"
         )
         return True

@@ -10,6 +10,7 @@ Kiểm thử tích hợp BotV4Orchestrator (main_v4.py):
 """
 
 import os
+import re
 import sys
 import tempfile
 import time
@@ -216,8 +217,19 @@ class TestV4Orchestrator(unittest.TestCase):
         notifier.notify_daily_summary(
             "2026-12-09", 3, 2, 1, -2.50, 66.7, 10.0, "JP225m", -8.0, "XAUUSDm", 67.04, 67.04
         )
+        notifier.notify_news_alert(
+            "Core CPI m/m", "USD", 29.9, ["XAUUSDm", "USOILm", "JP225m"],
+            cancelled_orders_count=1, actions_taken=["Hủy BUY_LIMIT USOILm #99"],
+            event_time_str="20:30 VN 10/12", forecast_str="0.3%", previous_str="0.2%",
+        )
+        notifier.notify_limit_cancelled("USOILm", 104, "SELL_LIMIT", 81.265, "Giá chạy xa >= 1.25R", digits=3)
+        notifier.notify_breakeven_hit(105, "USOILm", "SELL", 80.989, 80.950, 80.400, 1.07, digits=3)
+        notifier.notify_partial_close(105, "USOILm", "SELL", 0.01, 1.20)
+        notifier.notify_timeout_close(105, "USOILm", "SELL", 45.0, "Trước tin CPI (< 10p)", "PRE_NEWS_EXIT_CUTLOSS")
+        notifier.notify_circuit_breaker("Drawdown >= 25% (< $50)")
 
-        self.assertEqual(len(sent_messages), 6)
+        self.assertEqual(len(sent_messages), 12)
+        valid_tag_re = re.compile(r"</?(?:b|i|code)>")
         for msg in sent_messages:
             self.assertNotIn("4 Trục", msg)
             self.assertNotIn("Bot V2", msg)
@@ -225,6 +237,9 @@ class TestV4Orchestrator(unittest.TestCase):
             self.assertEqual(msg.count("<b>"), msg.count("</b>"))
             self.assertEqual(msg.count("<code>"), msg.count("</code>"))
             self.assertEqual(msg.count("<i>"), msg.count("</i>"))
+            # Tuyệt đối không còn ký tự '<' chưa escape ngoài các thẻ HTML Telegram hợp lệ
+            stripped = valid_tag_re.sub("", msg)
+            self.assertNotIn("<", stripped, f"Phát hiện '<' chưa escape trong Telegram HTML:\n{msg}")
 
         # JP225m không bị gắn '$' trước điểm chỉ số
         self.assertIn("60161.9", sent_messages[2])
