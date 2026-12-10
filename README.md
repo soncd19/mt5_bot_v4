@@ -35,30 +35,30 @@ Mỗi cặp chỉ kích hoạt các plugin đã vượt qua cả bài kiểm tra
 | Tài sản | Phiên chính | Min Lot (Exness) | Plugin kích hoạt (ưu tiên) | Magic | SL / TP | ExitPolicy (2s) |
 | :--- | :--- | :---: | :--- | :---: | :--- | :--- |
 | **`XAUUSDm`** | Âu / Mỹ | `0.01` | `pullback_market` (H4 E21 + H1 Strict + M15 PB) | `202611` | `5.0 – 13.0` / `2.0R` | `HOLD_TO_TP` |
-| **`USOILm`** | Âu / Mỹ | `0.01` | 1. `retrace_limit` (40% LIMIT, TTL 30p)<br>2. `donchian_breakout` (H1 Strict + Donchian20 + Vol) | `202612`<br>`202613` | `0.21 – 1.25` / `2.5R`<br>`0.30 – 1.25` / `3.0R` | `BE_AT_R` (`+1.0R`)<br>`CHANDELIER_H1` (`2.0 ATR >= 1.3R`) |
+| **`USOILm`** | Âu / Mỹ | `0.01` | 1. `retrace_limit` (40% LIMIT, `H1 ADX>=20`, `\|M15-E21\|<=2.2 ATR`, TTL 30p)<br>2. `donchian_breakout` (`H4 E21` + `H1 Strict` + `H1_ext<=2 ATR` + Donchian20 + Vol) | `202612`<br>`202613` | `0.21 – 1.25` / `2.5R`<br>`0.30 – 1.25` / `3.0R` | `BE_AT_R` (`+1.0R`)<br>`CHANDELIER_H1` (`2.0 ATR >= 1.3R`) |
 | **`BTCUSDm`** | 24/7 | `0.01` | `pullback_market` (PB `ADX>=18` + 1-Way E9 `ADX>=25`) | `202611` | `200 – 650 (<$150)` / `3.5R` | `CHANDELIER_H1` (`2.2 ATR >= 1.2R`) |
 | **`ETHUSDm`** | 24/7 | `0.10` | `retrace_limit` (40% LIMIT, TTL 30p, rủi ro `~$1.5–$4.5`) | `202612` | `7.0 – 45.0` / `2.5R` | `HOLD_TO_TP` |
-| **`JP225m`** | **Phiên Á** | `3.00` | `donchian_breakout` (H1 Strict + Donchian20, **bỏ H4**) | `202613` | `55 – 650` / `3.0R` | `CHANDELIER_H1` (`2.0 ATR >= 1.3R`) |
+| **`JP225m`** | **Phiên Á** | `3.00` | `donchian_breakout` (`H1 Strict` + `H1_ext<=2 ATR` + Donchian20, **bỏ H4**) | `202613` | `55 – 650` / `3.0R` | `CHANDELIER_H1` (`2.0 ATR >= 1.3R`) |
 
 ---
 
-## 3. Kết Quả Backtest Danh Mục Đa Tài Sản (OOS 7 Tháng: `2026-05-15 -> 2026-12-09`)
+## 3. Kết Quả Backtest Danh Mục Đa Tài Sản — V4.1 Anti-Chase (OOS 7 Tháng: `2026-05-16 -> 2026-12-10`)
 
 Mô phỏng đồng bộ theo đúng dòng thời gian thực trên dữ liệu Exness thật, áp trần rủi ro tài khoản nhỏ (**`$14.50` toàn danh mục**, **`$8.50` cụm Crypto**, 1 slot/cặp, SL luôn thắng TP trên nến trùng biên):
 
 | Cấu hình | Tổng lệnh | Lệnh/Ngày | WR | Profit Factor | Net PnL | Max DD | Ret / DD | Chuỗi khô dài nhất | Phủ ngày giao dịch |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Baseline V3 Trio** (Phí chuẩn `0.5x`) | 599 | 2.88 | 46.7% | 1.21 | `+$446.70` | `$144.17` | `3.10x` | 3.09 ngày | 96.0% |
-| **Bot V4 Pruned** (Phí chuẩn `0.5x`) | **913** | **4.39 (+52%)** | 44.1% | **1.27** | **`+$701.82 (+57%)`** | `$150.68` | **`4.66x (+50%)`** | **2.79 ngày** | **98.0%** |
-| **Bot V4 Pruned** (Stress Test nặng `1.5x` + `0.5x SL`) | 915 | 4.40 | 43.6% | **1.20** | **`+$547.04`** | `$157.35` | **`3.48x`** | 2.79 ngày | 98.0% |
+| **Baseline V3 Trio** (Phí chuẩn `0.5x`) | 599 | 2.88 | 46.7% | 1.21 | `+$437.02` | `$144.17` | `3.03x` | 3.09 ngày | 96.6% |
+| **Bot V4.1 Anti-Chase** (Phí chuẩn `0.5x`) | **864** | **4.16 (+44%)** | 45.4% | **1.39** | **`+$930.32 (+113%)`** | `$148.95` | **`6.25x (+106%)`** | **2.79 ngày** | **99.3%** |
+| **Bot V4.1 Anti-Chase** (Stress nặng `1.5x` + `0.5x SL`) | 864 | 4.16 | 45.1% | **1.34** | **`+$830.55`** | `$155.13` | **`5.35x`** | 2.79 ngày | 99.3% |
 
-Cả 6 nhánh `(symbol, plugin)` của Bot V4 đều **dương lợi nhuận ròng** ngay cả dưới bài Heavy Stress Test:
-- `BTCUSDm` (`pullback_market`): `N=256 | WR=50.0% | +$207.52` (Stress: `+$182.72`)
-- `USOILm` (`donchian_breakout`): `N=86 | WR=43.0% | +$135.16` (Stress: `+$133.86`)
-- `JP225m` (`donchian_breakout`): `N=112 | WR=43.8% | +$125.18` (Stress: `+$105.94`)
-- `XAUUSDm` (`pullback_market`): `N=123 | WR=35.8% | +$80.29` (Stress: `+$18.96`)
-- `USOILm` (`retrace_limit`): `N=152 | WR=53.3% | +$77.68` (Stress: `+$35.57`)
-- `ETHUSDm` (`retrace_limit`): `N=184 | WR=34.8% | +$75.99` (Stress: `+$69.99`)
+Cả 6 nhánh `(symbol, plugin)` của Bot V4.1 đều **dương lợi nhuận ròng mạnh mẽ** (`7/8` tháng dương) ngay cả dưới bài Heavy Stress Test:
+- `BTCUSDm` (`pullback_market`): `N=259 | WR=49.8% | +$203.95` (Stress: `+$179.23`)
+- `USOILm` (`donchian_breakout`): `N=61 | WR=49.2% | +$187.64` (Stress: `+$189.00`)
+- `USOILm` (`retrace_limit`): `N=143 | WR=57.3% | +$186.49` (Stress: `+$170.35`)
+- `JP225m` (`donchian_breakout`): `N=89 | WR=46.1% | +$183.44` (Stress: `+$180.79`)
+- `XAUUSDm` (`pullback_market`): `N=130 | WR=36.2% | +$97.26` (Stress: `+$45.59`)
+- `ETHUSDm` (`retrace_limit`): `N=182 | WR=34.6% | +$71.54` (Stress: `+$65.59`)
 
 ---
 

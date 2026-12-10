@@ -177,16 +177,24 @@ def precompute_signals(
                               np.maximum(sl_m * atr, (np.maximum(h, hp) - c) + 0.25 * atr))
             pb_dir[(pb_sld < min_sl) | (pb_sld > max_sl)] = 0
 
-        # Plugin 2: RetraceLimitStrategy (40% retrace, TTL 30m)
-        lim_dir = np.where(pb_b, 1, np.where(pb_s, -1, 0))
+        # Plugin 2: RetraceLimitStrategy (40% retrace, TTL 30m + V4.1 Anti-Chase trên USOILm)
+        oil_lim_ok = (
+            (ah1["adx"] >= 20.0) & (np.abs(c - e21) <= 2.2 * atr)
+            if is_oil
+            else np.ones(len(df15), dtype=bool)
+        )
+        lim_dir = np.where(pb_b & oil_lim_ok, 1, np.where(pb_s & oil_lim_ok, -1, 0))
         lim_ep = np.where(lim_dir == 1, c - 0.40 * (c - o), c + 0.40 * (o - c))
         lim_sl_raw = np.where(lim_dir == 1, np.minimum(l, lp) - 0.25 * atr, np.maximum(h, hp) + 0.25 * atr)
         lim_sld = np.maximum(1.25 * atr, np.abs(lim_ep - lim_sl_raw))
         lim_dir[(lim_sld < min_sl * 0.70) | (lim_sld > max_sl)] = 0
 
-        # Plugin 3: DonchianBreakoutStrategy (H1 strict + H1 ADX>=20 + M15 ADX>=20 + DI + Donchian20 + Vol>=1.1x)
-        brk_b = h1_b & (ah1["adx"] >= 20.0) & (adx >= 20.0) & (pdi > mdi) & (c > don_hi) & ((c - o) >= 0.40 * atr) & (vol >= 1.10 * vol_avg)
-        brk_s = h1_s & (ah1["adx"] >= 20.0) & (adx >= 20.0) & (mdi > pdi) & (c < don_lo) & ((o - c) >= 0.40 * atr) & (vol >= 1.10 * vol_avg)
+        # Plugin 3: DonchianBreakoutStrategy (V4.1: H1 strict + H1 ADX>=20 + H1_ext<=2.0 ATR + OIL H4 align)
+        brk_h1_ext = np.abs(ah1["c"] - ah1["e21"]) <= 2.0 * ah1["atr"]
+        brk_h4_b = h4_b if is_oil else np.ones(len(df15), dtype=bool)
+        brk_h4_s = h4_s if is_oil else np.ones(len(df15), dtype=bool)
+        brk_b = h1_b & brk_h4_b & brk_h1_ext & (ah1["adx"] >= 20.0) & (adx >= 20.0) & (pdi > mdi) & (c > don_hi) & ((c - o) >= 0.40 * atr) & (vol >= 1.10 * vol_avg)
+        brk_s = h1_s & brk_h4_s & brk_h1_ext & (ah1["adx"] >= 20.0) & (adx >= 20.0) & (mdi > pdi) & (c < don_lo) & ((o - c) >= 0.40 * atr) & (vol >= 1.10 * vol_avg)
         brk_dir = np.where(brk_b, 1, np.where(brk_s, -1, 0))
         brk_sld = np.maximum(1.50 * atr, np.where(brk_dir == 1, c - e21, e21 - c))
         brk_dir[(brk_sld < min_sl) | (brk_sld > max_sl)] = 0

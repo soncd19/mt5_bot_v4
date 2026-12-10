@@ -80,6 +80,10 @@ class BaseStrategy(ABC):
     def __init__(self, risk_manager: RiskManager):
         self.risk_manager = risk_manager
 
+    def needs_h4(self, symbol: str) -> bool:
+        """Cho biết plugin này có cần khung H4 cho symbol cụ thể hay không."""
+        return self.requires_h4
+
     @abstractmethod
     def evaluate(
         self,

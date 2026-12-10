@@ -5,7 +5,8 @@ mt5_bot_v4/strategies/retrace_limit.py
 Plugin 2 — RetraceLimitStrategy (Magic 202612):
 Săn Pullback xác nhận trên M15 nhưng ĐẶT LỆNH CHỜ LIMIT hồi lại 40% thân nến (TTL 30 phút = 2 nến M15):
 - Khắc phục chi phí spread/slippage trên Dầu (USOILm) & Ethereum (ETHUSDm), nâng RR lên 2.5R.
-- USOILm : H4 Close vs EMA21 + H1 Strict + |H1_C - E21| <= 2.0 ATR_H1 + M15 ADX >= 20 + DI align -> 40% LIMIT, TP 2.5R, BE >= +1.0R.
+- USOILm : H4 Close vs EMA21 + H1 Strict + H1 ADX >= 20 + |H1_C - E21| <= 2.0 ATR_H1 + M15 ADX >= 20 + DI align
+           + |M15_C - E21| <= 2.2 ATR_M15 (V4.1 Anti-Chase chống sell đáy cây xả thứ 2) -> 40% LIMIT, TP 2.5R, BE >= +1.0R.
 - ETHUSDm: H4 Strict + H1 Strict + M15 ADX >= 18 + DI align -> 40% LIMIT, TP 2.5R, Hold-to-TP (rủi ro 0.10L chỉ ~$1.4-$4.5).
 """
 
@@ -72,6 +73,10 @@ class RetraceLimitStrategy(BaseStrategy):
             h1_atr = float(calculate_atr(df_h1, 14).iloc[-1])
             if pd.isna(h1_atr) or h1_atr <= 0 or abs(h1_c - h1_e21) > 2.0 * h1_atr:
                 return None
+            # V4.1 Anti-Chase: Yêu cầu H1 thực sự có xu hướng (chặn phiên Á / sideway H1 ADX yếu)
+            h1_adx = float(calculate_adx(df_h1, 14)[0].iloc[-1])
+            if pd.isna(h1_adx) or h1_adx < 20.0:
+                return None
 
         e21 = self.last_ema(df_m15["close"], 21)
         e50 = self.last_ema(df_m15["close"], 50)
@@ -88,6 +93,13 @@ class RetraceLimitStrategy(BaseStrategy):
             return None
 
         b = self.last_bar(df_m15)
+        # V4.1 Anti-Chase trên Dầu: Chặn nến xả/đẩy quá giãn xa EMA21 M15 (> 2.2 ATR) tránh sell đáy / buy đỉnh
+        if is_oil and abs(b.c - e21) > 2.2 * atr:
+            logger.info(
+                f"🚫 [{sym}] [retrace_limit] V4.1 Anti-Chase: |Close-E21| = {abs(b.c - e21)/atr:.2f} ATR > 2.20 ATR"
+            )
+            return None
+
         direction: Optional[str] = None
         if h4_buy and h1_buy and (pdi > mdi) and self.is_pullback_confirmation("BUY", b, e21, e50, atr):
             direction = "BUY"

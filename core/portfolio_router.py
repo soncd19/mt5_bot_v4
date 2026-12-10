@@ -144,7 +144,7 @@ class PortfolioRouter:
             return None
 
         needs_h4 = any(
-            self.plugins[p].requires_h4 for p in plugin_names if p in self.plugins
+            self.plugins[p].needs_h4(sym) for p in plugin_names if p in self.plugins
         )
         df_h4 = None
         if needs_h4:

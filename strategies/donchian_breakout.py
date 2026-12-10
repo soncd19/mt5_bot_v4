@@ -4,12 +4,13 @@ mt5_bot_v4/strategies/donchian_breakout.py
 
 Plugin 3 — DonchianBreakoutStrategy (Magic 202613):
 Động cơ phá vỡ trực giao (Orthogonal Breakout Engine) giải bài toán "đứng ngoài nhìn sóng 1 chiều không hồi về EMA21":
-- KHÔNG cần khung H4 (requires_h4=False) -> bắt sóng đảo chiều sớm hơn V3 và tiết kiệm RPC MT5 cho JP225m.
-- Điều kiện: H1 Strict (Close vs EMA21 vs EMA50) + H1 ADX >= 20 + M15 ADX >= 20 + DI thuận chiều
+- KHÔNG cần khung H4 cho JP225m (tiết kiệm RPC MT5); riêng USOILm yêu cầu thêm đồng pha H4 Close vs EMA21 (V4.1).
+- Điều kiện: H1 Strict (Close vs EMA21 vs EMA50) + H1 ADX >= 20 + |H1_C - H1_E21| <= 2.0 ATR_H1 (V4.1 Anti-Chase)
+             + M15 ADX >= 20 + DI thuận chiều
              + Nến M15 đóng cửa phá vỡ Donchian(20) của 20 nến trước đó
              + Thân nến >= 0.40 ATR + Volume >= 1.10 * MA20(Volume).
 - SL = max(1.50 * ATR, |Close - EMA21|), RR = 3.0R, Trailing Chandelier H1 2.0 ATR từ +1.3R.
-- Áp dụng trên USOILm (PF > 1.4 OOS) và JP225m (Phiên Á, PF > 1.4 OOS).
+- Áp dụng trên USOILm (V4.1 WR ~49%, PF cao OOS) và JP225m (Phiên Á, WR ~47% OOS).
 """
 
 import logging
@@ -45,6 +46,7 @@ class DonchianBreakoutStrategy(BaseStrategy):
         min_vol_ratio: float = 1.10,
         sl_atr_mult: float = 1.50,
         rr_ratio: float = 3.0,
+        max_h1_ext_atr: float = 2.0,
     ):
         super().__init__(risk_manager)
         self.donchian_period = donchian_period
@@ -54,6 +56,11 @@ class DonchianBreakoutStrategy(BaseStrategy):
         self.min_vol_ratio = min_vol_ratio
         self.sl_atr_mult = sl_atr_mult
         self.rr_ratio = rr_ratio
+        self.max_h1_ext_atr = max_h1_ext_atr
+
+    def needs_h4(self, symbol: str) -> bool:
+        """Chỉ tải khung H4 cho Dầu (USOILm); JP225m giữ nguyên không cần H4."""
+        return "OIL" in (symbol or "").upper()
 
     def evaluate(
         self,
@@ -70,13 +77,30 @@ class DonchianBreakoutStrategy(BaseStrategy):
 
         sym = symbol_cfg.symbol
         sym_u = sym.upper()
+        is_oil = "OIL" in sym_u
 
-        h1_buy, h1_sell, _, _, _ = self.htf_trend(df_h1, strict=True)
+        h1_buy, h1_sell, h1_c, h1_e21, _ = self.htf_trend(df_h1, strict=True)
         if not (h1_buy or h1_sell):
             return None
 
+        # V4.1 Anti-Chase: Riêng Dầu yêu cầu đồng pha H4 Close vs EMA21 để tránh phá vỡ giả ngược sóng lớn
+        if is_oil:
+            df_h4 = bundle.df_h4
+            if df_h4 is None or len(df_h4) < 60:
+                return None
+            h4_buy, h4_sell, _, _, _ = self.htf_trend(df_h4, strict=False)
+            h1_buy = h1_buy and h4_buy
+            h1_sell = h1_sell and h4_sell
+            if not (h1_buy or h1_sell):
+                return None
+
         h1_adx = float(calculate_adx(df_h1, 14)[0].iloc[-1])
         if pd.isna(h1_adx) or h1_adx < self.min_h1_adx:
+            return None
+
+        # V4.1 Anti-Chase: Chặn breakout muộn khi H1 đã giãn quá xa EMA21 (> 2.0 ATR_H1)
+        h1_atr = float(calculate_atr(df_h1, 14).iloc[-1])
+        if pd.isna(h1_atr) or h1_atr <= 0 or abs(h1_c - h1_e21) > self.max_h1_ext_atr * h1_atr:
             return None
 
         e21 = self.last_ema(df_m15["close"], 21)

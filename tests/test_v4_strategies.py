@@ -22,7 +22,7 @@ from config.strategy_matrix import EXIT_BRK_CHANDELIER, EXIT_BTC_CHANDELIER, EXI
 from config.symbols import get_symbol_config
 from core.mt5_client import AccountState, LiveSymbolQuote
 from core.risk_manager import RiskManager
-from market.indicators import calculate_atr, calculate_ema
+from market.indicators import calculate_adx, calculate_atr, calculate_ema
 from strategies.base import MarketDataBundle
 from strategies.donchian_breakout import DonchianBreakoutStrategy
 from strategies.pullback_market import PullbackMarketStrategy
@@ -176,6 +176,37 @@ class TestV4Strategies(unittest.TestCase):
         bad_bundle = MarketDataBundle("USOILm", str(df_m15.index[-1]), df_m15, df_h1_ext, df_h4)
         self.assertIsNone(strat.evaluate(bad_bundle, get_symbol_config("USOILm"), self.acc_small, quote))
 
+        # V4.1 Anti-Chase: Chặn USOILm khi M15 đã xả/đẩy quá giãn xa EMA21 (> 2.2 ATR)
+        df_m15_ext = df_m15.copy()
+        atr_m15 = float(calculate_atr(df_m15_ext, 14).iloc[-1])
+        df_m15_ext.iloc[-1, df_m15_ext.columns.get_loc("close")] += 2.5 * atr_m15
+        df_m15_ext.iloc[-1, df_m15_ext.columns.get_loc("high")] += 2.6 * atr_m15
+        ext_c = float(df_m15_ext["close"].iloc[-1])
+        ext_q = LiveSymbolQuote(
+            symbol="USOILm", bid=ext_c, ask=ext_c + 0.014, spread_points=14.0,
+            tick_size=0.001, tick_value=1.0, min_lot=0.01, max_lot=10.0, lot_step=0.01, digits=3, point=0.001,
+        )
+        self.assertIsNone(
+            strat.evaluate(MarketDataBundle("USOILm", str(df_m15_ext.index[-1]), df_m15_ext, df_h1, df_h4),
+                           get_symbol_config("USOILm"), self.acc_small, ext_q)
+        )
+
+        # V4.1 Anti-Chase: Chặn USOILm khi H1 đi ngang (H1 ADX < 20)
+        df_h1_flat = df_h1.copy()
+        base = float(df_h1_flat["close"].iloc[45])
+        for k in range(46, len(df_h1_flat)):
+            up = (k % 2 == 0)
+            df_h1_flat.iloc[k, df_h1_flat.columns.get_loc("open")] = base
+            df_h1_flat.iloc[k, df_h1_flat.columns.get_loc("close")] = base + (0.05 if up else -0.04)
+            df_h1_flat.iloc[k, df_h1_flat.columns.get_loc("high")] = base + (0.45 if up else 0.30)
+            df_h1_flat.iloc[k, df_h1_flat.columns.get_loc("low")] = base - (0.30 if up else 0.45)
+        df_h1_flat.iloc[-1, df_h1_flat.columns.get_loc("close")] = float(calculate_ema(df_h1_flat["close"], 21).iloc[-1]) + 0.15
+        self.assertLess(float(calculate_adx(df_h1_flat, 14)[0].iloc[-1]), 20.0)
+        self.assertIsNone(
+            strat.evaluate(MarketDataBundle("USOILm", str(df_m15.index[-1]), df_m15, df_h1_flat, df_h4),
+                           get_symbol_config("USOILm"), self.acc_small, quote)
+        )
+
         # Kiểm tra pre-flight từ chối nếu Bid đã tụt dưới giá Limit
         low_quote = LiveSymbolQuote(
             symbol="USOILm", bid=order.price - 0.05, ask=order.price - 0.036, spread_points=14.0,
@@ -208,7 +239,8 @@ class TestV4Strategies(unittest.TestCase):
 
     def test_jp225_donchian_breakout_without_h4_and_filters(self):
         strat = DonchianBreakoutStrategy(self.rm)
-        df_h1 = _make_trend_df(100, start=38000.0, step=45.0, spread_hl=80.0, freq="1h")
+        # H1 tăng đều nhưng chưa giãn quá 2.0 ATR_H1 (step=20, spread_hl=220 -> |C-E21| ~ 200 <= 2.0*220)
+        df_h1 = _make_trend_df(100, start=38000.0, step=20.0, spread_hl=220.0, freq="1h")
         df_m15 = _make_trend_df(100, start=40000.0, step=15.0, spread_hl=50.0, vol=1000.0)
         # Bơm nến phá vỡ Donchian(20) + volume surge 1.6x
         don_hi = float(df_m15["high"].iloc[-21:-1].max())
@@ -225,6 +257,8 @@ class TestV4Strategies(unittest.TestCase):
             min_lot=3.00, max_lot=100.0, lot_step=0.01,
         )
         # Truyền df_h4=None để xác nhận JP225 Donchian KHÔNG phụ thuộc H4
+        self.assertFalse(strat.needs_h4("JP225m"))
+        self.assertTrue(strat.needs_h4("USOILm"))
         bundle = MarketDataBundle("JP225m", str(df_m15.index[-1]), df_m15, df_h1, df_h4=None)
         order = strat.evaluate(bundle, get_symbol_config("JP225m"), self.acc_small, quote)
 
@@ -236,6 +270,42 @@ class TestV4Strategies(unittest.TestCase):
         self.assertEqual(order.rr_ratio, 3.0)
         self.assertEqual(order.exit_policy, EXIT_BRK_CHANDELIER)
         self.assertEqual(order.comment, "V4_JP225_BRK")
+
+        # V4.1 Anti-Chase: Chặn Breakout khi H1 đã giãn quá xa EMA21 (> 2.0 ATR_H1)
+        df_h1_stretched = df_h1.copy()
+        df_h1_stretched.iloc[-1, df_h1_stretched.columns.get_loc("close")] += 800.0
+        self.assertIsNone(
+            strat.evaluate(MarketDataBundle("JP225m", str(df_m15.index[-1]), df_m15, df_h1_stretched, None),
+                           get_symbol_config("JP225m"), self.acc_small, quote)
+        )
+
+        # V4.1 Anti-Chase: Riêng USOILm Donchian phải đồng pha H4 (chặn BUY khi H4 giảm)
+        oil_h1 = _make_trend_df(100, start=70.0, step=0.05, spread_hl=0.45, freq="1h")
+        oil_m15 = _make_trend_df(100, start=75.0, step=0.06, spread_hl=0.22, vol=1000.0)
+        oil_don_hi = float(oil_m15["high"].iloc[-21:-1].max())
+        oil_atr = float(calculate_atr(oil_m15, 14).iloc[-2])
+        oil_m15.iloc[-1, oil_m15.columns.get_loc("open")] = oil_don_hi - 0.05 * oil_atr
+        oil_m15.iloc[-1, oil_m15.columns.get_loc("close")] = oil_don_hi + 0.80 * oil_atr
+        oil_m15.iloc[-1, oil_m15.columns.get_loc("high")] = oil_don_hi + 0.90 * oil_atr
+        oil_m15.iloc[-1, oil_m15.columns.get_loc("volume")] = 1600.0
+        oil_c = float(oil_m15["close"].iloc[-1])
+        oil_q = LiveSymbolQuote(
+            symbol="USOILm", bid=oil_c, ask=oil_c + 0.014, spread_points=14.0,
+            digits=3, point=0.001, tick_size=0.001, tick_value=1.0,
+            min_lot=0.01, max_lot=10.0, lot_step=0.01,
+        )
+        oil_h4_down = _make_trend_df(100, start=90.0, step=-0.20, spread_hl=0.60, freq="4h")
+        oil_h4_up = _make_trend_df(100, start=60.0, step=0.20, spread_hl=0.60, freq="4h")
+        self.assertIsNone(
+            strat.evaluate(MarketDataBundle("USOILm", str(oil_m15.index[-1]), oil_m15, oil_h1, oil_h4_down),
+                           get_symbol_config("USOILm"), self.acc_small, oil_q)
+        )
+        oil_order = strat.evaluate(
+            MarketDataBundle("USOILm", str(oil_m15.index[-1]), oil_m15, oil_h1, oil_h4_up),
+            get_symbol_config("USOILm"), self.acc_small, oil_q,
+        )
+        self.assertIsNotNone(oil_order)
+        self.assertEqual(oil_order.comment, "V4_OIL_BRK")
 
         # Từ chối khi volume yếu (< 1.1x)
         df_low_vol = df_m15.copy()

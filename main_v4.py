@@ -49,7 +49,7 @@ from market.indicators import calculate_atr
 from strategies.base import StrategyOrder
 
 VN_TZ = timezone(timedelta(hours=7))
-BUILD_ID = "v4.0-multi-engine"
+BUILD_ID = "v4.1-anti-chase"
 
 
 def setup_logging(env_name: str, data_dir: str = "logs") -> logging.Logger:
