@@ -65,7 +65,9 @@ class PositionGuardian:
             trail_sl = round(max(floor_sl, chandelier) if is_buy else min(floor_sl, chandelier), digits)
             is_better = (trail_sl > current_sl) if is_buy else (current_sl <= 0 or trail_sl < current_sl)
             is_valid_side = (trail_sl < current_price) if is_buy else (trail_sl > current_price)
-            step = max(min_trail_step, 0.05 * initial_risk_pts)
+            already_protected = (current_sl >= entry_price) if is_buy else (0 < current_sl <= entry_price)
+            # Lần khóa bảo vệ đầu tiên (+0.10R) kích hoạt ngay lập tức; các nấc dời tiếp theo yêu cầu tiến >= 0.25R để chống spam near-TP
+            step = max(min_trail_step, 0.25 * initial_risk_pts) if already_protected else max(min_trail_step, 0.0)
             sl_diff = abs(trail_sl - current_sl) if current_sl > 0 else step
             if is_better and is_valid_side and sl_diff >= step:
                 return PositionDefenseAction(

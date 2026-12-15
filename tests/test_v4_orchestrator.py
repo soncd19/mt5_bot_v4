@@ -159,6 +159,32 @@ class TestV4Orchestrator(unittest.TestCase):
         self.bot.notifier.notify_trade_closed.assert_called_once()
         self.assertTrue(os.path.exists(self.bot.daily_reporter.trade_history_file))
 
+    def test_defense_tick_throttles_rapid_btc_chandelier_updates(self):
+        # Vị thế BTC đã khóa dương ở 46400 (risk_free=True); giả lập vừa dời SL 5 giây trước -> bị throttle trong 30s
+        btc_pos = OrderRecord(8001, "BTCUSDm", "SELL", 0.01, 46524.0, 46400.0, 45017.0, BOT_MAGIC_V4_PB, "V4_BTC_PB")
+        self.bot.position_meta["8001"] = {
+            "symbol": "BTCUSDm", "direction": "SELL", "entry_price": 46524.0, "initial_sl": 46944.0, "comment": "V4_BTC_PB"
+        }
+        self.bot.known_position_tickets.add(8001)
+        self.bot._last_trail_ts[8001] = time.time() - 5.0
+        self.bot._atr_cache[("BTCUSDm", "H1")] = (time.time(), 400.0)
+        self.bot.mt5_client.get_open_positions.return_value = [btc_pos]
+        self.bot.mt5_client.get_symbol_quote.return_value = LiveSymbolQuote(
+            symbol="BTCUSDm", bid=45100.0, ask=45106.0, spread_points=600.0,
+            tick_size=0.01, tick_value=0.01, min_lot=0.01, max_lot=10.0, lot_step=0.01, digits=2, point=0.01,
+        )
+        self.bot.mt5_client.modify_position_sl_tp.return_value = (True, "OK")
+        self.bot.news_filter.events = []
+        self.bot.news_filter._ensure_fresh_cache = lambda: None
+
+        self.bot._defense_tick()
+        self.bot.mt5_client.modify_position_sl_tp.assert_not_called()
+
+        # Quá 30s -> cho phép dời SL mượt mà
+        self.bot._last_trail_ts[8001] = time.time() - 35.0
+        self.bot._defense_tick()
+        self.bot.mt5_client.modify_position_sl_tp.assert_called_once()
+
     def test_pre_news_30m_cancels_only_affected_v4_limits(self):
         ev_time = datetime.now(timezone.utc) + timedelta(minutes=20)
         self.bot.news_filter.events = [

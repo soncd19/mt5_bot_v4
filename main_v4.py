@@ -150,6 +150,7 @@ class BotV4Orchestrator:
         self.alerted_news_events: Set[str] = set()
         self._cb_alerted_date: Optional[str] = None
         self._last_heartbeat_slot: Optional[str] = None
+        self._last_trail_ts: Dict[int, float] = {}
         self._atr_cache: Dict[Tuple[str, str], Tuple[float, float]] = {}
 
         self._stop_event = threading.Event()
@@ -404,6 +405,7 @@ class BotV4Orchestrator:
             with self._state_lock:
                 meta = self.position_meta.pop(str(ticket), {})
                 self.known_position_tickets.discard(ticket)
+                self._last_trail_ts.pop(ticket, None)
             state_dirty = True
 
             if not deal:
@@ -567,8 +569,16 @@ class BotV4Orchestrator:
                 current_atr=cur_atr,
             )
             if action.action_type == "MOVE_SL":
+                # Cooldown 30s cho các nấc Chandelier tiếp theo (lần khóa bảo vệ đầu tiên luôn chạy ngay)
+                if action.stage_name == "V4_CHANDELIER_TRAIL" and self.risk_manager.is_position_risk_free(pos):
+                    last_ts = self._last_trail_ts.get(pos.ticket, 0.0)
+                    if (time.time() - last_ts) < 30.0:
+                        continue
+
                 ok, msg = self.mt5_client.modify_position_sl_tp(pos.ticket, action.new_sl, pos.tp)
                 if ok:
+                    if action.stage_name == "V4_CHANDELIER_TRAIL":
+                        self._last_trail_ts[pos.ticket] = time.time()
                     self.logger.info(f"🛡️ [Defense #{pos.ticket}] {pos.symbol}: {action.reason}")
                     if action.stage_name == "V4_BREAKEVEN":
                         self.notifier.notify_breakeven_hit(

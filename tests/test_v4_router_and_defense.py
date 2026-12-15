@@ -173,13 +173,26 @@ class TestV4RouterRiskDefense(unittest.TestCase):
         self.assertEqual(act_oil_be.stage_name, "V4_BREAKEVEN")
         self.assertGreater(act_oil_be.new_sl, 70.0)
 
-        # 3. CHANDELIER_H1 (BTC / BRK)
+        # 3. CHANDELIER_H1 (BTC / BRK): lần khóa đầu kích hoạt ngay, các nấc sau yêu cầu tiến >= 0.25R để chống spam
         act_btc = pg.evaluate_position_defense(
             90000.0, 91500.0, 89500.0, 89500.0, "BUY", 2, EXIT_BTC_CHANDELIER, current_atr=300.0
         )
         self.assertEqual(act_btc.action_type, "MOVE_SL")
         self.assertEqual(act_btc.stage_name, "V4_CHANDELIER_TRAIL")
         self.assertAlmostEqual(act_btc.new_sl, 91500.0 - 2.2 * 300.0, places=2)
+
+        # Đã có SL bảo vệ ở 90840 (+1.68R); giá nhích thêm 50 pts (< 0.25R = 125 pts) -> HOLD chống spam near-TP
+        act_btc_tiny = pg.evaluate_position_defense(
+            90000.0, 91550.0, 89500.0, 90840.0, "BUY", 2, EXIT_BTC_CHANDELIER, current_atr=300.0
+        )
+        self.assertEqual(act_btc_tiny.action_type, "HOLD")
+
+        # Giá tiến thêm 150 pts (>= 0.25R = 125 pts) -> MOVE_SL mượt
+        act_btc_step = pg.evaluate_position_defense(
+            90000.0, 91650.0, 89500.0, 90840.0, "BUY", 2, EXIT_BTC_CHANDELIER, current_atr=300.0
+        )
+        self.assertEqual(act_btc_step.action_type, "MOVE_SL")
+        self.assertAlmostEqual(act_btc_step.new_sl, 91650.0 - 2.2 * 300.0, places=2)
 
         # 4. Pre-News defense
         pn_close = pg.evaluate_pre_news_defense(100.0, 102.0, 90.0, "BUY", 0.01, 10.0, "CPI", 5.0)

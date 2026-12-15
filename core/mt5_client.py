@@ -767,7 +767,7 @@ class MT5Client:
             "close_price": round(weighted_close, sym_digits),
             "profit_usd": round(net_profit, 2),
             "comment": str(last_deal.comment or ""),
-            "magic": int(last_deal.magic),
+            "magic": int(getattr(entry_deal, "magic", 0) or getattr(last_deal, "magic", 0)),
             "time": int(last_deal.time),
         }
 
