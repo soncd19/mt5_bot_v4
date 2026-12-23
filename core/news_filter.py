@@ -99,6 +99,7 @@ class NewsFilter:
         self.api_url = api_url
         self.events: List[Dict[str, Any]] = []
         self._last_refresh_attempt_utc: datetime = datetime.now(timezone.utc)
+        self._fxstreet_cache: Dict[str, Tuple[datetime, List[Dict[str, Any]]]] = {}
 
         os.makedirs(self.cache_dir, exist_ok=True)
         self._load_or_refresh()
@@ -353,6 +354,7 @@ class NewsFilter:
         Phục vụ PostNewsDriftEngine đánh giá sau giờ tin ra.
         """
         if dt_utc is None:
+            self._ensure_fresh_cache()
             dt_utc = datetime.now(timezone.utc)
         elif dt_utc.tzinfo is None:
             dt_utc = dt_utc.replace(tzinfo=timezone.utc)
@@ -438,3 +440,164 @@ class NewsFilter:
             if symbol.upper() in [s.upper() for s in ev["affected_symbols"]]:
                 return ev["title"], ev["minutes_left"]
         return None
+
+    # ── Tầng đồng thuận số liệu Thực tế (Actual vs Consensus) từ FXStreet ────
+
+    def fetch_fxstreet_window_events(
+        self,
+        event_time_utc: datetime,
+        window_minutes: int = 10,
+        cache_ttl_seconds: float = 60.0,
+    ) -> List[Dict[str, Any]]:
+        """
+        Truy vấn API công khai của FXStreet để lấy số liệu Actual vs Consensus quanh thời điểm công bố tin.
+        Chỉ gọi trong cửa sổ hậu tin [T+5p, T+35p], cache 60s để không spam và hoàn toàn exception-safe.
+        """
+        if event_time_utc.tzinfo is None:
+            event_time_utc = event_time_utc.replace(tzinfo=timezone.utc)
+        else:
+            event_time_utc = event_time_utc.astimezone(timezone.utc)
+
+        slot_key = event_time_utc.strftime("%Y-%m-%dT%H:%M")
+        now_utc = datetime.now(timezone.utc)
+        if not hasattr(self, "_fxstreet_cache"):
+            self._fxstreet_cache = {}
+        cached = self._fxstreet_cache.get(slot_key)
+        if cached and (now_utc - cached[0]).total_seconds() < cache_ttl_seconds:
+            return cached[1]
+
+        t_start = (event_time_utc - timedelta(minutes=window_minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        t_end = (event_time_utc + timedelta(minutes=window_minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        url = f"https://calendar-api.fxstreet.com/en/api/v1/eventDates/{t_start}/{t_end}"
+        headers = {
+            "User-Agent": "Mozilla/5.0",
+            "Origin": "https://www.fxstreet.com",
+            "Referer": "https://www.fxstreet.com/",
+        }
+        try:
+            resp = requests.get(url, headers=headers, timeout=5.0)
+            if resp.status_code == 200:
+                raw = resp.json()
+                if isinstance(raw, list):
+                    self._fxstreet_cache[slot_key] = (now_utc, raw)
+                    return raw
+        except Exception as e:
+            logger.debug(f"⚠️ [NewsFilter] Không thể tải FXStreet actuals ({slot_key}): {e}")
+        return cached[1] if cached else []
+
+    @staticmethod
+    def _usd_macro_score_for_gold(
+        title: str,
+        actual: Optional[float],
+        consensus: Optional[float],
+        is_better_for_usd: Optional[bool] = None,
+        weight: float = 1.0,
+    ) -> float:
+        """
+        Quy đổi 1 số liệu vĩ mô Mỹ sang điểm tác động lên XAUUSDm:
+        - Dương (+) = USD suy yếu -> thuận BUY Vàng
+        - Âm (-)    = USD mạnh lên -> thuận SELL Vàng
+        - 0.0       = Trung lập / chưa công bố
+        """
+        if actual is None:
+            return 0.0
+        if is_better_for_usd is not None:
+            # Trên FXStreet: isBetterThanExpected=True nghĩa là tốt cho đồng USD -> bất lợi cho Vàng (SELL)
+            return -weight if is_better_for_usd else +weight
+        if consensus is None or abs(actual - consensus) < 1e-9:
+            return 0.0
+
+        t_low = (title or "").lower()
+        # Nhóm nghịch biến với USD: Thất nghiệp / Đơn xin trợ cấp cao hơn dự báo -> USD yếu -> BUY Vàng
+        inverse_usd_kw = ("unemployment", "jobless", "initial claims", "continuing claims")
+        usd_bullish = (actual < consensus) if any(k in t_low for k in inverse_usd_kw) else (actual > consensus)
+        return -weight if usd_bullish else +weight
+
+    def get_macro_consensus(
+        self,
+        event_time_utc: datetime,
+        symbol: str = "XAUUSDm",
+        fx_events: Optional[List[Dict[str, Any]]] = None,
+    ) -> Tuple[Optional[str], str, int]:
+        """
+        Tổng hợp đồng thuận số liệu Actual vs Forecast của toàn bộ tin USD ra cùng phút `event_time_utc`.
+        Trả về: (bias: 'BUY' | 'SELL' | None, summary_str, released_count).
+        - Chỉ trả về 'BUY'/'SELL' khi tổng điểm có trọng số rõ rệt (|score| >= 1.5).
+        - Nếu chưa có số liệu hoặc các chỉ số mâu thuẫn nhau -> trả về None (để hành động giá quyết định).
+        """
+        if "XAU" not in (symbol or "").upper():
+            return None, "Không áp dụng Macro Consensus", 0
+
+        if event_time_utc.tzinfo is None:
+            event_time_utc = event_time_utc.replace(tzinfo=timezone.utc)
+        else:
+            event_time_utc = event_time_utc.astimezone(timezone.utc)
+
+        raw_fx = fx_events if fx_events is not None else self.fetch_fxstreet_window_events(event_time_utc)
+
+        total_score = 0.0
+        released_parts: List[str] = []
+        released_count = 0
+
+        for ev in raw_fx:
+            if str(ev.get("currencyCode", "")).upper() != "USD":
+                continue
+            vol = str(ev.get("volatility", "")).upper()
+            if vol not in ("HIGH", "MEDIUM"):
+                continue
+            ev_dt_raw = ev.get("dateUtc")
+            if ev_dt_raw:
+                try:
+                    ev_dt = datetime.fromisoformat(str(ev_dt_raw).replace("Z", "+00:00")).astimezone(timezone.utc)
+                    if abs((ev_dt - event_time_utc).total_seconds()) > 180:
+                        continue
+                except Exception:
+                    pass
+
+            act = ev.get("actual")
+            cons = ev.get("consensus")
+            if act is None:
+                continue
+            try:
+                act_f = float(act)
+                cons_f = float(cons) if cons is not None else None
+            except (TypeError, ValueError):
+                continue
+
+            weight = 2.0 if vol == "HIGH" else 1.0
+            better = ev.get("isBetterThanExpected")
+            if not isinstance(better, bool):
+                better = None
+            sc = self._usd_macro_score_for_gold(str(ev.get("name", "")), act_f, cons_f, better, weight)
+            if sc != 0.0:
+                total_score += sc
+                released_count += 1
+                short_name = str(ev.get("name", ""))[:26]
+                cons_s = f"{cons_f:g}" if cons_f is not None else "?"
+                released_parts.append(f"{short_name} ({act_f:g} vs {cons_s})")
+
+        # Fallback: kiểm tra nếu bản thân self.events đã được nạp actual thủ công (test hoặc record_event_actual)
+        if released_count == 0:
+            for ev in getattr(self, "events", []):
+                if not ev.get("is_critical") or ev.get("country") != "USD":
+                    continue
+                if abs((ev["time_utc"] - event_time_utc).total_seconds()) > 180:
+                    continue
+                act_v = ev.get("actual_val")
+                fc_v = ev.get("forecast_val")
+                if act_v is not None and fc_v is not None:
+                    sc = self._usd_macro_score_for_gold(ev.get("title", ""), act_v, fc_v, None, 2.0)
+                    if sc != 0.0:
+                        total_score += sc
+                        released_count += 1
+                        released_parts.append(f"{ev.get('title', '')[:26]} ({ev.get('actual')} vs {ev.get('forecast')})")
+
+        if released_count == 0:
+            return None, "Chưa có số Actual (chạy theo Price Action thuần)", 0
+
+        summary = "; ".join(released_parts[:3])
+        if total_score >= 1.5:
+            return "BUY", f"USD yếu hơn dự báo ({summary})", released_count
+        if total_score <= -1.5:
+            return "SELL", f"USD mạnh hơn dự báo ({summary})", released_count
+        return None, f"Số liệu hỗn hợp/trung lập ({summary})", released_count

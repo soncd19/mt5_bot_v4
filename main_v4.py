@@ -5,8 +5,8 @@ mt5_bot_v4/main_v4.py
 Bot V4 — Multi-Engine Adaptive Portfolio Orchestrator:
 Kiến trúc 2 luồng song song đồng bộ khóa (RLock):
 1. Luồng Phòng Thủ Realtime (DefenseThread - 2s):
-   - Giám sát toàn bộ vị thế V4 (magic 202611-202613) theo đúng ExitPolicy từng chiến thuật
-     (HOLD_TO_TP, BE_AT_R 1.0R, CHANDELIER_H1 2.0/2.2 ATR).
+   - Giám sát toàn bộ vị thế V4 (magic 202611-202614) theo đúng ExitPolicy từng chiến thuật
+     (HOLD_TO_TP, BE_AT_R 1.0R, CHANDELIER_H1 2.0/2.2 ATR, EXIT_NEWS_BE_3H tự đóng sau 180p).
    - Phòng thủ phân tầng trước tin đỏ (<= 10 phút).
    - Phát hiện vị thế đóng -> ghi trade_history.csv, kích hoạt Post-Loss Cooldown và báo Telegram.
 2. Luồng Săn Tín Hiệu Đa Tài Sản (Main Hunting Loop - 15s):
@@ -34,7 +34,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from config.connections import load_credentials
-from config.settings import BOT_MAGIC_V4_ALL, get_settings
+from config.settings import BOT_MAGIC_V4_ALL, BOT_MAGIC_V4_NEWS, get_settings
 from config.strategy_matrix import ExitPolicy, STRATEGY_MATRIX, resolve_exit_policy
 from config.symbols import get_symbol_config
 from core.daily_reporter import DailyReporter
@@ -47,9 +47,10 @@ from core.risk_manager import RiskManager
 from core.session_guardian import SessionGuardian
 from market.indicators import calculate_atr
 from strategies.base import StrategyOrder
+from strategies.news_breakout_5m import NewsBreakout5mStrategy
 
 VN_TZ = timezone(timedelta(hours=7))
-BUILD_ID = "v4.1-anti-chase"
+BUILD_ID = "v4.2-news-breakout"
 
 
 def setup_logging(env_name: str, data_dir: str = "logs") -> logging.Logger:
@@ -80,11 +81,12 @@ def setup_logging(env_name: str, data_dir: str = "logs") -> logging.Logger:
 
 def format_exit_policy_desc(policy: ExitPolicy) -> str:
     """Mô tả ngắn gọn ExitPolicy để hiển thị trên Telegram và log."""
+    timeout_suffix = f" | Tự đóng sau {policy.max_hold_minutes:.0f}p" if policy.max_hold_minutes > 0 else ""
     if policy.mode == "CHANDELIER_H1":
-        return f"Chandelier H1 {policy.trail_atr_mult:.1f} ATR (từ +{policy.trail_start_r:.1f}R)"
+        return f"Chandelier H1 {policy.trail_atr_mult:.1f} ATR (từ +{policy.trail_start_r:.1f}R){timeout_suffix}"
     if policy.mode == "BE_AT_R":
-        return f"Dời BE khi >= +{policy.be_trigger_r:.1f}R -> TP gốc"
-    return "Hold-to-TP (giữ nguyên SL/TP gốc)"
+        return f"Dời BE khi >= +{policy.be_trigger_r:.1f}R -> TP gốc{timeout_suffix}"
+    return f"Hold-to-TP (giữ nguyên SL/TP gốc){timeout_suffix}"
 
 
 class BotV4Orchestrator:
@@ -132,6 +134,16 @@ class BotV4Orchestrator:
             strategy_matrix=STRATEGY_MATRIX,
             ledger_path=os.path.join(self.data_dir, "v4_bar_ledger.json"),
             limit_ttl_minutes=float(self.settings.get("limit_ttl_minutes", 30.0)),
+        )
+        self.news_breakout_strategy = NewsBreakout5mStrategy(
+            risk_manager=self.risk_manager,
+            ledger_path=os.path.join(self.data_dir, "v4_news_ledger.json"),
+            max_sl_points=float(self.settings.get("news_breakout_max_sl_points", 14.0)),
+        )
+        self.news_breakout_symbols: Set[str] = (
+            set(self.settings.get("news_breakout_symbols", ["XAUUSDm"]))
+            if self.settings.get("news_breakout_enabled", True)
+            else set()
         )
         self.daily_reporter = DailyReporter(
             trade_history_file=os.path.join(self.data_dir, "trade_history.csv"),
@@ -548,11 +560,12 @@ class BotV4Orchestrator:
                         )
                     continue
 
-            # 3. Đánh giá ExitPolicy của chiến thuật V4
+            # 3. Đánh giá ExitPolicy của chiến thuật V4 (kèm Timeout 180p cho NewsBreakout5m)
             policy = resolve_exit_policy(pos.symbol, pos.comment or meta.get("comment", ""), pos.magic)
-            if policy.mode == "HOLD_TO_TP":
+            if policy.mode == "HOLD_TO_TP" and policy.max_hold_minutes <= 0:
                 continue
 
+            hold_minutes = max(0.0, (time.time() - float(meta.get("opened_at") or pos.time_setup or time.time())) / 60.0)
             cur_atr = (
                 self._get_cached_atr(pos.symbol, "H1")
                 if policy.mode == "CHANDELIER_H1"
@@ -567,7 +580,18 @@ class BotV4Orchestrator:
                 digits=digits,
                 policy=policy,
                 current_atr=cur_atr,
+                hold_minutes=hold_minutes,
             )
+            if action.action_type == "CLOSE_MARKET":
+                ok, msg = self.mt5_client.close_position(pos.ticket)
+                if ok:
+                    self.logger.info(f"⌛ [Defense #{pos.ticket}] {pos.symbol}: {action.reason}")
+                    self.notifier.notify_timeout_close(
+                        pos.ticket, pos.symbol, pos.order_type, hold_minutes, action.reason, action.stage_name
+                    )
+                else:
+                    self.logger.warning(f"⚠️ Đóng timeout #{pos.ticket} thất bại: {msg}")
+                continue
             if action.action_type == "MOVE_SL":
                 # Cooldown 30s cho các nấc Chandelier tiếp theo (lần khóa bảo vệ đầu tiên luôn chạy ngay)
                 if action.stage_name == "V4_CHANDELIER_TRAIL" and self.risk_manager.is_position_risk_free(pos):
@@ -654,7 +678,10 @@ class BotV4Orchestrator:
                 self.logger.warning(f"⚠️ [{order.symbol}] Đặt LIMIT thất bại: {msg}")
                 return False
 
-            self.router.record_executed_bar(order.symbol, order.signal_bar_ts)
+            if order.magic == BOT_MAGIC_V4_NEWS:
+                self.news_breakout_strategy.record_executed_event(order.symbol, order.signal_bar_ts)
+            else:
+                self.router.record_executed_bar(order.symbol, order.signal_bar_ts)
             with self._state_lock:
                 self.pending_meta[str(ticket)] = {
                     "symbol": order.symbol,
@@ -712,7 +739,10 @@ class BotV4Orchestrator:
             self.logger.warning(f"⚠️ [{order.symbol}] Khớp MARKET thất bại: {msg}")
             return False
 
-        self.router.record_executed_bar(order.symbol, order.signal_bar_ts)
+        if order.magic == BOT_MAGIC_V4_NEWS:
+            self.news_breakout_strategy.record_executed_event(order.symbol, order.signal_bar_ts)
+        else:
+            self.router.record_executed_bar(order.symbol, order.signal_bar_ts)
         with self._state_lock:
             self.position_meta[str(ticket)] = {
                 "symbol": order.symbol,
@@ -897,12 +927,6 @@ class BotV4Orchestrator:
                 symbol_status[sym] = "MON_CD"
                 continue
 
-            in_news, news_reason = self.news_filter.is_news_blackout(sym)
-            if in_news:
-                self.logger.debug(f"[{sym}] {news_reason}")
-                symbol_status[sym] = "NEWS"
-                continue
-
             in_loss_cd, _, cd_reason = self.risk_manager.is_in_loss_cooldown(sym)
             if in_loss_cd:
                 self.logger.debug(f"[{sym}] {cd_reason}")
@@ -913,6 +937,33 @@ class BotV4Orchestrator:
             if not quote:
                 symbol_status[sym] = "NO_QUOTE"
                 continue
+
+            # Plugin 4 (V4.2): Post-News 5m Range Breakout trên XAUUSDm (thức dậy duy nhất trong [T+5p, T+35p] sau tin đỏ USD)
+            if sym in self.news_breakout_symbols:
+                news_order = self.news_breakout_strategy.scan_symbol(
+                    mt5_client=self.mt5_client,
+                    news_filter=self.news_filter,
+                    symbol_cfg=sym_cfg,
+                    account=account,
+                    quote=quote,
+                )
+                if news_order is not None:
+                    if self._execute_strategy_order(news_order, account, open_positions, pending_orders, quotes_map):
+                        orders_placed += 1
+                        v4_busy_syms.add(sym)
+                        symbol_status[sym] = "NEWS_PLACED"
+                        open_positions = self.mt5_client.get_open_positions()
+                        pending_orders = self.mt5_client.get_pending_orders()
+                    else:
+                        symbol_status[sym] = "NEWS_BLK"
+                    continue
+
+            in_news, news_reason = self.news_filter.is_news_blackout(sym)
+            if in_news:
+                self.logger.debug(f"[{sym}] {news_reason}")
+                symbol_status[sym] = "NEWS"
+                continue
+
             if quote.spread_points > sym_cfg.max_spread_pts:
                 self.logger.info(
                     f"⚠️ [{sym}] Spread {quote.spread_points:.1f} > trần {sym_cfg.max_spread_pts:.1f} pts"

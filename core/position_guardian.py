@@ -41,8 +41,9 @@ class PositionGuardian:
         policy: ExitPolicy,
         current_atr: float = 0.0,
         min_trail_step: float = 0.0,
+        hold_minutes: float = 0.0,
     ) -> PositionDefenseAction:
-        """Đánh giá dời SL theo đúng ExitPolicy của từng chiến thuật V4."""
+        """Đánh giá dời SL hoặc đóng hết hạn theo đúng ExitPolicy của từng chiến thuật V4."""
         initial_risk_pts = abs(entry_price - initial_sl)
         if initial_risk_pts <= 0:
             return PositionDefenseAction("HOLD", current_sl, 0.0, "NONE", 0.0, "Initial risk <= 0")
@@ -50,6 +51,20 @@ class PositionGuardian:
         is_buy = direction.upper() == "BUY"
         profit_pts = (current_price - entry_price) if is_buy else (entry_price - current_price)
         current_r = profit_pts / initial_risk_pts
+
+        # Hết hạn thời gian giữ lệnh (dùng cho NewsBreakout5m: 180 phút = 3 tiếng)
+        if policy.max_hold_minutes > 0 and hold_minutes >= policy.max_hold_minutes:
+            return PositionDefenseAction(
+                action_type="CLOSE_MARKET",
+                new_sl=current_sl,
+                close_volume=0.0,
+                stage_name="V4_NEWS_TIMEOUT",
+                current_r=round(current_r, 2),
+                reason=(
+                    f"⌛ Lệnh tin đã giữ {hold_minutes:.0f}p >= {policy.max_hold_minutes:.0f}p "
+                    f"(PnL {current_r:+.2f}R) -> Đóng bảo toàn kết quả"
+                ),
+            )
 
         if policy.mode == "CHANDELIER_H1" and current_r >= policy.trail_start_r and current_atr > 0:
             floor_sl = (

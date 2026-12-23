@@ -3,6 +3,7 @@
 
 from strategies.base import BarSnapshot, BaseStrategy, MarketDataBundle, StrategyOrder
 from strategies.donchian_breakout import DonchianBreakoutStrategy
+from strategies.news_breakout_5m import NewsBreakout5mStrategy
 from strategies.pullback_market import PullbackMarketStrategy
 from strategies.retrace_limit import RetraceLimitStrategy
 
@@ -14,4 +15,5 @@ __all__ = [
     "PullbackMarketStrategy",
     "RetraceLimitStrategy",
     "DonchianBreakoutStrategy",
+    "NewsBreakout5mStrategy",
 ]

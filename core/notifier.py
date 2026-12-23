@@ -105,7 +105,7 @@ class TelegramNotifier:
             f"💼 Tài khoản:  <code>#{login}</code> ({_esc(server)})\n"
             f"💰 Balance:    <code>{_fmt_usd(balance)}</code> | Equity: <code>{_fmt_usd(equity)}</code>\n"
             f"🎯 5 Tài sản:  <code>{_esc(', '.join(active_symbols))}</code>\n"
-            f"⚙️ Plugins:    <code>PullbackMarket | RetraceLimit | DonchianBRK</code>\n"
+            f"⚙️ Plugins:    <code>Pullback | RetraceLimit | DonchianBRK | News5m</code>\n"
             f"🛡️ Bảo vệ:     Cap <code>{_fmt_usd(portfolio_cap_usd)}</code> | Crypto <code>{_fmt_usd(crypto_cap_usd)}</code> | Tin <code>-{news_before_min}p/+{news_after_min}p</code>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"🕐 {_now_vn_str()}"
@@ -366,6 +366,8 @@ class TelegramNotifier:
         """Thông báo đóng vị thế bảo vệ trước tin đỏ / khẩn cấp."""
         if "PRE_NEWS" in stage_name:
             title = f"🚨 <b>ĐÓNG BẢO VỆ TRƯỚC TIN ĐỎ</b> {_esc(symbol)}"
+        elif "NEWS_TIMEOUT" in stage_name:
+            title = f"⌛ <b>HẾT HẠN GIỮ LỆNH TIN (3H)</b> {_esc(symbol)}"
         elif "BARRIER_TP" in stage_name or "CHỐT LỜI" in reason.upper():
             title = f"🎯 <b>CHỐT LỜI SỚM</b> {_esc(symbol)}"
         else:
