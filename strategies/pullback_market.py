@@ -4,7 +4,8 @@ mt5_bot_v4/strategies/pullback_market.py
 
 Plugin 1 — PullbackMarketStrategy (Magic 202611):
 Kế thừa trực tiếp lõi V3 đã kiểm chứng OOS bền vững trên Vàng (XAUUSDm) và Bitcoin (BTCUSDm):
-- XAUUSDm: H4 Close vs EMA21 + H1 Strict + M15 Pullback ADX >= 18 (không lọc DI) -> Market, SL [5.0, 13.0], TP 2.0R, Hold-to-TP.
+- XAUUSDm: H4 Close vs EMA21 + H1 FastFlip (Close > E21 & E50, E9 > E21) + M15 Pullback ADX >= 18
+           + Lực đóng cửa nến IBS >= 0.70 (V4.3) -> Market, SL [5.0, 13.0], TP 2.0R, Hold-to-TP.
 - BTCUSDm: H4 Strict + H1 Strict + DI thuận chiều + M15 Pullback (ADX >= 18) hoặc 1-Way EMA9 (ADX >= 25) -> Market,
            SL kẹp max 650 (<$150) / 800, reject > max_sl + 550, TP 3.5R, Chandelier H1 2.2 ATR từ +1.2R.
 """
@@ -52,7 +53,16 @@ class PullbackMarketStrategy(BaseStrategy):
         h4_strict = is_btc or ("ETH" in sym_u)
 
         h4_buy, h4_sell, _, _, _ = self.htf_trend(df_h4, strict=h4_strict)
-        h1_buy, h1_sell, h1_c, h1_e21, _ = self.htf_trend(df_h1, strict=True)
+        if is_xau:
+            # V4.3: H1 FastFlip trên XAU giúp bắt nhịp đảo chiều chữ V sớm hơn (không trễ 10-15h chờ E21 cắt E50)
+            h1_c = float(df_h1["close"].iloc[-1])
+            h1_e9 = self.last_ema(df_h1["close"], 9)
+            h1_e21 = self.last_ema(df_h1["close"], 21)
+            h1_e50 = self.last_ema(df_h1["close"], 50)
+            h1_buy = (h1_c > h1_e21) and (h1_c > h1_e50) and (h1_e9 > h1_e21)
+            h1_sell = (h1_c < h1_e21) and (h1_c < h1_e50) and (h1_e9 < h1_e21)
+        else:
+            h1_buy, h1_sell, h1_c, h1_e21, _ = self.htf_trend(df_h1, strict=True)
         if not ((h4_buy and h1_buy) or (h4_sell and h1_sell)):
             return None
 
@@ -85,11 +95,25 @@ class PullbackMarketStrategy(BaseStrategy):
         setup_tag = "PB"
         sl_raw = 0.0
         sl_mult = 1.80 if is_oil else 1.40
+        bar_rng = max(1e-9, b.h - b.l)
+        ibs_val = 0.0
 
         if h4_buy and h1_buy and di_buy and self.is_pullback_confirmation("BUY", b, e21, e50, atr):
+            ibs_val = (b.c - b.l) / bar_rng
+            if is_xau and ibs_val < 0.70:
+                logger.info(
+                    f"🚫 [{sym}] [pullback_market] V4.3 Nến BUY đóng cửa yếu (IBS={ibs_val * 100:.0f}% < 70%)"
+                )
+                return None
             direction = "BUY"
             sl_raw = max(sl_mult * atr, self.pullback_struct_sl("BUY", b, b.c, atr))
         elif h4_sell and h1_sell and di_sell and self.is_pullback_confirmation("SELL", b, e21, e50, atr):
+            ibs_val = (b.h - b.c) / bar_rng
+            if is_xau and ibs_val < 0.70:
+                logger.info(
+                    f"🚫 [{sym}] [pullback_market] V4.3 Nến SELL đóng cửa yếu (IBS={ibs_val * 100:.0f}% < 70%)"
+                )
+                return None
             direction = "SELL"
             sl_raw = max(sl_mult * atr, self.pullback_struct_sl("SELL", b, b.c, atr))
         elif is_btc and adx >= 25.0:
@@ -149,10 +173,12 @@ class PullbackMarketStrategy(BaseStrategy):
             logger.info(f"🚫 [{sym}] [pullback_market] {slip_err}")
             return None
 
+        h1_tag = "FastFlip" if is_xau else "Strict"
+        ibs_suffix = f", IBS={ibs_val * 100:.0f}%" if is_xau else ""
         reasons = (
             f"Plugin: PullbackMarket ({comment})",
-            f"HTF: H4={'Strict' if h4_strict else 'E21'} & H1 Strict thuận {direction}",
-            f"M15: ADX={adx:.1f} (+DI={pdi:.1f}/-DI={mdi:.1f}), ATR={atr:.3f}",
+            f"HTF: H4={'Strict' if h4_strict else 'E21'} & H1={h1_tag} thuận {direction}",
+            f"M15: ADX={adx:.1f} (+DI={pdi:.1f}/-DI={mdi:.1f}), ATR={atr:.3f}{ibs_suffix}",
             f"Risk: SL={sl_dist:.3f}, RR=1:{rr:.1f}, Exit={policy.mode}",
         )
         return self.build_order(

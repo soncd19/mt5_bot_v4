@@ -1,6 +1,6 @@
-# MT5 Bot V4.2 — Multi-Engine Adaptive Portfolio + Post-News Breakout
+# MT5 Bot V4.3 — Multi-Engine Adaptive Portfolio (Entry Quality + Post-News)
 
-Bot giao dịch tự động thế hệ mới (**Bot V4.2 — `v4.2-news-breakout`**) xây dựng độc lập, kế thừa hạ tầng lõi an toàn của Bot V2/V3 (2 luồng `RLock`, lọc tin đỏ `-15p/+10p`, sổ cái nguyên tử, quản trị rủi ro tài khoản nhỏ, Telegram HTML chuẩn) và tích hợp **4 Strategy Plugin trực giao** phủ trên **5 tài sản lệch phiên** — bao gồm **Plugin 4 `NewsBreakout5mStrategy` (`Magic 202614`)** săn sóng tiếp diễn hậu tin đỏ USD trên `XAUUSDm` kết hợp tầng đồng thuận vĩ mô **FXStreet `Actual vs Consensus`**.
+Bot giao dịch tự động thế hệ mới (**Bot V4.3 — `v4.3-entry-quality`**) xây dựng độc lập, kế thừa hạ tầng lõi an toàn của Bot V2/V3 (2 luồng `RLock`, lọc tin đỏ `-15p/+10p`, sổ cái nguyên tử, quản trị rủi ro tài khoản nhỏ, Telegram HTML chuẩn) và tích hợp **4 Strategy Plugin trực giao** phủ trên **5 tài sản lệch phiên** — nổi bật với nâng cấp chất lượng nến & điểm vào **V4.3** (`XAU H1 FastFlip + IBS ≥ 70%`, `USOIL 25% LIMIT + sàn SL ≥ 0.30`) và **Plugin 4 `NewsBreakout5mStrategy` (`Magic 202614`)** kết hợp tầng đồng thuận vĩ mô **FXStreet `Actual vs Consensus`**.
 
 ---
 
@@ -16,8 +16,8 @@ flowchart TD
     B1 --> B3["PortfolioRouter (M15-First Short-Circuit)"]
     B1 --> P4["NewsBreakout5m (202614): XAUUSDm Hậu tin T+5p..T+38p"]
 
-    B3 --> P1["PullbackMarket (202611): XAU, BTC PB+E9"]
-    B3 --> P2["RetraceLimit 40% (202612): USOIL Anti-Chase, ETH 0.10L"]
+    B3 --> P1["PullbackMarket (202611): XAU FastH1+IBS70, BTC PB+E9"]
+    B3 --> P2["RetraceLimit (202612): USOIL 25% SL>=0.30, ETH 40% 0.10L"]
     B3 --> P3["DonchianBreakout20 (202613): USOIL (H4), JP225 3L (No H4)"]
 
     P1 & P2 & P3 & P4 --> R["RiskManager V4 (Cap 15% / Sàn $14.50, Crypto <= $8.50, CB)"]
@@ -38,14 +38,14 @@ flowchart TD
 
 ---
 
-## 2. Ma Trận Chiến Thuật V4.2 (`config/strategy_matrix.py` & `strategies/news_breakout_5m.py`)
+## 2. Ma Trận Chiến Thuật V4.3 (`config/strategy_matrix.py` & `strategies/`)
 
-Mỗi cặp chỉ kích hoạt các plugin đã vượt qua phí chuẩn, **Walk-Forward 2 nửa** lẫn **Heavy Stress Test** (loại bỏ `XAUUSDm Donchian` và `USOILm News EIA` do âm kỳ vọng OOS):
+Mỗi cặp chỉ kích hoạt các plugin đã vượt qua phí chuẩn, **Walk-Forward 2 nửa**, **Plateau Stability** lẫn **Heavy Stress Test** (loại bỏ `XAUUSDm Donchian` và `USOILm News EIA` do âm kỳ vọng OOS):
 
 | Tài sản | Phiên chính | Min Lot (Exness) | Plugin kích hoạt (ưu tiên) | Magic | SL / TP | ExitPolicy (2s) |
 | :--- | :--- | :---: | :--- | :---: | :--- | :--- |
-| **`XAUUSDm`** | Âu / Mỹ | `0.01` | 1. `news_breakout_5m` (Cửa sổ hậu tin `[T+5p, T+38p]`, `CloseBreak` M5, FXStreet Macro Veto, Single-Shot)<br>2. `pullback_market` (`H4 E21` + `H1 Strict` + M15 PB) | `202614`<br>`202611` | `3.5 – 14.0` / `2.0R`<br>`5.0 – 13.0` / `2.0R` | `BE_AT_R` (`+1.0R`, khóa `+0.05R`) + **Tự đóng sau 180p (3h)**<br>`HOLD_TO_TP` |
-| **`USOILm`** | Âu / Mỹ | `0.01` | 1. `retrace_limit` (40% LIMIT, `H1 ADX>=20`, `\|M15-E21\|<=2.2 ATR`, TTL 30p)<br>2. `donchian_breakout` (`H4 E21` + `H1 Strict` + `H1_ext<=2 ATR` + Donchian20 + Vol) | `202612`<br>`202613` | `0.21 – 1.25` / `2.5R`<br>`0.30 – 1.25` / `3.0R` | `BE_AT_R` (`+1.0R`)<br>`CHANDELIER_H1` (`2.0 ATR >= 1.3R`, step `0.25R`) |
+| **`XAUUSDm`** | Âu / Mỹ | `0.01` | 1. `news_breakout_5m` (Cửa sổ hậu tin `[T+5p, T+38p]`, `CloseBreak` M5, FXStreet Macro Veto, Single-Shot)<br>2. `pullback_market` (**V4.3:** `H4 E21` + `H1 FastFlip [C>E21&50, E9>E21]` + M15 PB + **Lực đóng cửa nến `IBS ≥ 70%`**) | `202614`<br>`202611` | `3.5 – 14.0` / `2.0R`<br>`5.0 – 13.0` / `2.0R` | `BE_AT_R` (`+1.0R`, khóa `+0.05R`) + **Tự đóng sau 180p (3h)**<br>`HOLD_TO_TP` |
+| **`USOILm`** | Âu / Mỹ | `0.01` | 1. `retrace_limit` (**V4.3:** hồi nông **25% LIMIT**, sàn cứng `SL ≥ 0.30`, `H1 ADX>=20`, `\|M15-E21\|<=2.2 ATR`, TTL 30p)<br>2. `donchian_breakout` (`H4 E21` + `H1 Strict` + `H1_ext<=2 ATR` + Donchian20 + Vol) | `202612`<br>`202613` | `0.30 – 1.25` / `2.5R`<br>`0.30 – 1.25` / `3.0R` | `BE_AT_R` (`+1.0R`)<br>`CHANDELIER_H1` (`2.0 ATR >= 1.3R`, step `0.25R`) |
 | **`BTCUSDm`** | 24/7 | `0.01` | `pullback_market` (PB `ADX>=18` + 1-Way E9 `ADX>=25`) | `202611` | `200 – 650 (<$150)` / `3.5R` | `CHANDELIER_H1` (`2.2 ATR >= 1.2R`, step `0.25R`) |
 | **`ETHUSDm`** | 24/7 | `0.10` | `retrace_limit` (40% LIMIT, TTL 30p, rủi ro `~$1.5–$4.5`) | `202612` | `7.0 – 45.0` / `2.5R` | `HOLD_TO_TP` |
 | **`JP225m`** | **Phiên Á** | `3.00` | `donchian_breakout` (`H1 Strict` + `H1_ext<=2 ATR` + Donchian20, **bỏ H4**) | `202613` | `55 – 650` / `3.0R` | `CHANDELIER_H1` (`2.0 ATR >= 1.3R`, step `0.25R`) |
@@ -54,14 +54,22 @@ Mỗi cặp chỉ kích hoạt các plugin đã vượt qua phí chuẩn, **Walk
 
 ## 3. Kết Quả Backtest Danh Mục & Plugin 4 Hậu Tin (Dữ Liệu Exness Thật)
 
-### 3.1. Danh mục lõi 5 tài sản — V4.1/V4.2 Anti-Chase (OOS 7 Tháng: `2026-05-16 -> 2026-12-10`)
-Mô phỏng đồng bộ theo dòng thời gian thực, áp trần rủi ro tài khoản nhỏ (**`$14.50` toàn danh mục**, **`$8.50` cụm Crypto**, 1 slot/cặp, SL luôn thắng TP trên nến trùng biên):
+### 3.1. Danh mục lõi 5 tài sản — Bot V4.3 Entry Quality (7.5 tháng OOS: `2026-05 -> 2026-12-24`)
+Mô phỏng đồng bộ theo dòng thời gian thực ở **Min-Lot cố định**, áp trần rủi ro tài khoản nhỏ (**`$14.50` toàn danh mục**, **`$8.50` cụm Crypto**, 1 slot/cặp, SL luôn thắng TP trên nến trùng biên) — đã kiểm chứng **100.00% Parity (`1,093` evals / `310` tín hiệu / `0` sai lệch)**:
 
-| Cấu hình | Tổng lệnh | Lệnh/Ngày | WR | Profit Factor | Net PnL | Max DD | Ret / DD | Phủ ngày giao dịch |
+| Cấu hình | Tổng lệnh | Lệnh/Ngày | WR | Profit Factor | Net PnL | Max DD | Ret / DD | Tháng dương |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Baseline V3 Trio** (Phí chuẩn `0.5x`) | 599 | 2.88 | 46.7% | 1.21 | `+$437.02` | `$144.17` | `3.03x` | 96.6% |
-| **Bot V4.1/V4.2 Lõi** (Phí chuẩn `0.5x`) | **864** | **4.16 (+44%)** | 45.4% | **1.39** | **`+$930.32 (+113%)`** | `$148.95` | **`6.25x (+106%)`** | **99.3%** |
-| **Bot V4.1/V4.2 Lõi** (Stress nặng `1.5x` + `0.5x SL`) | 864 | 4.16 | 45.1% | **1.34** | **`+$830.55`** | `$155.13` | **`5.35x`** | 99.3% |
+| **Bot V4.1/V4.2 Lõi** (Phí chuẩn `0.5x`) | 940 | 4.11 | 45.8% | 1.43 | `+$1,107.05` | `$148.9` | `7.44x` | `8/8` |
+| **Bot V4.3 Entry Quality** (Phí chuẩn `0.5x`) | **937** | **4.10** | **47.3%** | **1.51** | **`+$1,292.15 (+$185.1)`** | **`$144.08`** | **`8.97x`** | **`8/8`** |
+| **Bot V4.3 Entry Quality** (Stress nặng `1.5x` + `0.5x SL`) | 939 | 4.11 | 47.0% | **1.45** | **`+$1,152.61 (+$148.2)`** | `$153.03` | **`7.53x`** | **`8/8`** |
+
+Cả **6/6 nhánh `(symbol, plugin)`** đều dương mạnh mẽ cả phí chuẩn lẫn Heavy Stress Test:
+- `XAUUSDm` (`V4_PB`): `N=144 | WR=42.4% | +$373.58` *(Stress: `+$284.42`)* — **nhánh dẫn đầu toàn danh mục!**
+- `USOILm` (`V4_LIM`): `N=160 | WR=59.4% | +$244.38` *(Stress: `+$227.51`)*
+- `USOILm` (`V4_BRK`): `N=67  | WR=52.2% | +$230.79` *(Stress: `+$231.59`)*
+- `BTCUSDm` (`V4_PB`): `N=276 | WR=49.6% | +$200.42` *(Stress: `+$175.25`)*
+- `JP225m` (`V4_BRK`): `N=96  | WR=49.0% | +$163.23` *(Stress: `+$160.39`)*
+- `ETHUSDm` (`V4_LIM`): `N=194 | WR=35.1% | +$79.75` *(Stress: `+$73.45`)*
 
 ### 3.2. Plugin 4 `NewsBreakout5mStrategy` trên `XAUUSDm` (40,000 nến M5 Exness / 203 ngày)
 Kiểm chứng **100% Parity (`11/11` tín hiệu, `0` sai lệch)** giữa mã nguồn production `NewsBreakout5mStrategy` và bộ mô phỏng `CloseBreak`:
@@ -72,20 +80,16 @@ Kiểm chứng **100% Parity (`11/11` tín hiệu, `0` sai lệch)** giữa mã 
 | **Stress `5x` (`$1.00`/lệnh)** | 11 | **72.7%** | **4.47** | **`+$97.29` (`+7.3R`)** | `+$32.4` / `+$64.9` |
 | **Extreme Stress `10x` (`$2.00`/lệnh)** | 11 | **63.6%** | **3.28** | **`+$85.36` (`+6.1R`)** | `+$32.4` / `+$52.9` |
 
-*(Ghi chú: Đã kiểm chứng loại trừ `USOILm` hậu tin EIA 10:30 ET vì biên độ sốc yếu `1.22 ATR` và âm kỳ vọng `-$6.17`, cũng như loại trừ phương án đặt LIMIT hồi hay bắt đỉnh/đáy ngược tin vì chịu adverse selection mạnh.)*
-
 ---
 
-## 4. Điểm Khác Biệt Kỹ Thuật & Nâng Cấp V4.2
+## 4. Điểm Khác Biệt Kỹ Thuật & Nâng Cấp V4.3
 
-1. **Plugin 4 `NewsBreakout5mStrategy` (`Magic 202614`) — Ngủ đông 98%, Săn tin 2 tầng**:
-   - **Ngủ đông 0-cost**: Ngoài cửa sổ `[T+5p, T+38p]` sau tin đỏ Mỹ (CPI, NFP, Core PCE, PPI, FOMC, Retail Sales, GDP, ISM), plugin ngắt ngay lập tức (0 RPC M5, 0 HTTP FXStreet).
-   - **Né 5 phút đầu quét râu & lọc nến sạch**: Chỉ đánh khi cây M5 tin có `Range >= 1.8 ATR`, `RVOL >= 1.8x` (so MA30), `Body >= 55% Range`, không phải cú sốc quái vật (`0.70*Range <= 22.4`) và có nến M5 tiếp theo **đóng cửa vượt hẳn High/Low cây tin (`CloseBreak`)**.
-   - **Tầng đồng thuận Vĩ mô (`FXStreet Actual vs Consensus`)**: Tự động gom toàn bộ các chỉ số USD ra cùng phút (`HIGH` trọng số `2.0`, `MEDIUM` trọng số `1.0`). Nếu số liệu Thực tế mâu thuẫn rõ rệt với hướng nến M5 (`|score| >= 1.5`) -> **VETO** chống bẫy thanh khoản; nếu đồng thuận hoặc số Actual chưa cập nhật -> vận hành theo hành động giá thuần.
-   - **Single-Shot nguyên tử & Tự đóng sau 3 giờ**: Khóa 1 lệnh duy nhất mỗi khung giờ tin vào `v4_news_ledger.json`; dời BE `+0.05R` khi đạt `+1.0R` và tự động đóng vị thế sau **180 phút** (`EXIT_NEWS_BE_3H`) để không ôm lệnh qua nhịp đảo chiều cuối phiên.
-2. **4 bộ lọc Anti-Chase (V4.1)**: `USOILm RetraceLimit` (`H1 ADX >= 20`, `|M15-E21| <= 2.2 ATR`), `DonchianBreakout` (`|H1-E21| <= 2.0 ATR` + đồng pha `H4` cho Dầu).
-3. **Chandelier H1 mượt mà (`0.25R` step / `30s` cooldown)**, cách ly hoàn toàn Magic Numbers (`202611–202614`), bảo toàn `entry_deal.magic` trong `trade_history.csv`, không bị lệnh chờ tay khóa oan (`ignore_manual_pending_orders=True`).
-4. **Giám sát vận hành & Kiểm thử toàn diện**: Heartbeat mỗi 15 phút, định dạng Telegram HTML escape đầy đủ, bộ kiểm thử tự động **`32/32` unit & integration tests** vượt qua 100%.
+1. **Nâng cấp chất lượng nến & điểm vào V4.3 (`Gói 1`)**:
+   - **`XAUUSDm PullbackMarket`**: chuyển sang **`H1 FastFlip`** (`H1 Close > E21 & E50` và `H1 EMA9 > E21`) để bắt sớm nhịp đảo chiều chữ V (không trễ `10–15h` chờ `E21` cắt `E50`), kết hợp **lọc lực đóng cửa nến `IBS ≥ 70%`** loại sạch nến rút râu ngược chiều yếu lực (`XAU` tăng `+80%` từ `+$207` lên `+$373.6`, WR `38.2% → 42.4%`).
+   - **`USOILm RetraceLimit`**: rút điểm đặt lệnh chờ **nông hơn từ `40%` → `25%` thân nến** (giảm Adverse Selection, khớp được các con sóng Dầu khỏe chạy tiếp diễn ngay) và áp **sàn SL cứng `≥ 0.30`** (bỏ hệ số `* 0.70` trên Dầu để loại hoàn toàn vùng SL mỏng `PF 0.69` và bẫy nhân `0.03 lot` trong phiên thanh khoản cạn). `ETHUSDm` giữ nguyên `40% LIMIT` và `SL ≥ 7.0`.
+2. **Plugin 4 `NewsBreakout5mStrategy` (`Magic 202614`, V4.2)** — ngủ đông 0-cost ngoài cửa sổ `[T+5p, T+38p]`, `CloseBreak` M5, đối chiếu **FXStreet `Actual vs Consensus`** để VETO bẫy thanh khoản ngược vĩ mô, Single-Shot vào `v4_news_ledger.json`, BE `+1.0R` & tự đóng sau `180p` (`EXIT_NEWS_BE_3H`).
+3. **4 bộ lọc Anti-Chase (V4.1)**, **Chandelier H1 mượt mà (`0.25R` step / `30s` cooldown)**, cách ly hoàn toàn Magic Numbers (`202611–202614`), bảo toàn `entry_deal.magic` trong `trade_history.csv`, không bị lệnh chờ tay khóa oan (`ignore_manual_pending_orders=True`).
+4. **Giám sát vận hành & Kiểm thử toàn diện**: Heartbeat mỗi 15 phút, định dạng Telegram HTML escape đầy đủ, bộ kiểm thử tự động **`34/34` unit & integration tests** vượt qua 100%.
 
 ---
 
@@ -108,7 +112,7 @@ python -m unittest discover -s tests -p "test_*.py" -v
 python backtest/portfolio_backtest.py
 ```
 
-### Bước 3: Khởi chạy Bot V4.2
+### Bước 3: Khởi chạy Bot V4.3
 - **Chạy Demo:** nhấp đúp `run_demo.bat` hoặc chạy `python main_v4.py --env demo`.
 - **Quét thử 1 chu kỳ không vào lệnh:** `python main_v4.py --env real --once --dry-run`.
 - **Chạy Real:** nhấp đúp `run_real.bat` (có bước nhập `YES` xác nhận).

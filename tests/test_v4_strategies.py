@@ -323,6 +323,88 @@ class TestV4Strategies(unittest.TestCase):
         )
         self.assertIsNone(strat.evaluate(bundle, get_symbol_config("JP225m"), self.acc_small, slip_quote))
 
+    def test_v43_xau_fast_h1_flip_and_ibs_candle_quality(self):
+        """V4.3: XAUUSDm PB chấp nhận H1 FastFlip (C>E21&E50, E9>E21 dù E21<E50) và chặn nến đóng yếu IBS < 0.70."""
+        strat = PullbackMarketStrategy(self.rm)
+        df_h4 = _make_trend_df(100, start=2500.0, step=4.0, spread_hl=8.0, freq="4h")
+        # Tạo H1 vừa đảo chiều chữ V: 93 cây giảm (kéo E21 < E50), 7 cây cuối tăng bật vượt cả E21 lẫn E50 (E9 > E21 nhưng E21 vẫn < E50)
+        idx_h1 = pd.date_range("2026-12-08 00:00:00", periods=100, freq="1h")
+        closes_h1 = [3700.0 - i * 1.5 for i in range(93)] + [3560.5 + (k + 1) * 14.0 for k in range(7)]
+        df_h1 = pd.DataFrame({
+            "open": [c - 1.0 for c in closes_h1],
+            "high": [c + 3.0 for c in closes_h1],
+            "low": [c - 3.0 for c in closes_h1],
+            "close": closes_h1,
+            "volume": [1000.0] * 100,
+        }, index=idx_h1)
+        h1_e9 = float(calculate_ema(df_h1["close"], 9).iloc[-1])
+        h1_e21 = float(calculate_ema(df_h1["close"], 21).iloc[-1])
+        h1_e50 = float(calculate_ema(df_h1["close"], 50).iloc[-1])
+        h1_c = float(df_h1["close"].iloc[-1])
+        self.assertGreater(h1_c, h1_e21)
+        self.assertGreater(h1_c, h1_e50)
+        self.assertGreater(h1_e9, h1_e21)
+        self.assertLess(h1_e21, h1_e50)  # Xác nhận chưa đạt H1 Strict nhưng đã đạt V4.3 FastFlip!
+
+        df_m15 = _patch_pullback_last_bar(_make_trend_df(100, start=2700.0, step=2.0, spread_hl=4.5), "BUY")
+        last_c = float(df_m15["close"].iloc[-1])
+        quote = LiveSymbolQuote(
+            symbol="XAUUSDm", bid=last_c, ask=last_c + 0.20, spread_points=20.0,
+            digits=3, point=0.001, tick_size=0.001, tick_value=0.1,
+            min_lot=0.01, max_lot=100.0, lot_step=0.01,
+        )
+        # 1. Nến đóng cửa khỏe (IBS ~ 0.93 >= 0.70) + H1 FastFlip -> PHẢI DUYỆT
+        order = strat.evaluate(MarketDataBundle("XAUUSDm", str(df_m15.index[-1]), df_m15, df_h1, df_h4),
+                               get_symbol_config("XAUUSDm"), self.acc_small, quote)
+        self.assertIsNotNone(order)
+        self.assertIn("FastFlip", " ".join(order.reasons))
+        self.assertIn("IBS=", " ".join(order.reasons))
+
+        # 2. Kéo râu trên cực dài khiến IBS < 0.70 (nến BUY đóng dưới nửa trên) -> PHẢI CHẶN
+        df_weak = df_m15.copy()
+        bar_l = float(df_weak["low"].iloc[-1])
+        bar_c = float(df_weak["close"].iloc[-1])
+        df_weak.iloc[-1, df_weak.columns.get_loc("high")] = bar_c + (bar_c - bar_l) * 1.2  # IBS ~ 0.45 < 0.70
+        self.assertIsNone(
+            strat.evaluate(MarketDataBundle("XAUUSDm", str(df_weak.index[-1]), df_weak, df_h1, df_h4),
+                           get_symbol_config("XAUUSDm"), self.acc_small, quote)
+        )
+
+    def test_v43_usoil_25pct_retrace_and_hard_min_sl_030(self):
+        """V4.3: USOILm LIM hồi nông 25% thân nến (ETH giữ 40%) và khóa sàn SL cứng >= 0.30 (chặn SL mỏng 0.25)."""
+        strat = RetraceLimitStrategy(self.rm)
+        df_h4 = _make_trend_df(100, start=60.0, step=0.20, spread_hl=0.60, freq="4h")
+        df_h1 = _make_trend_df(100, start=70.0, step=0.05, spread_hl=0.40, freq="1h")
+        df_m15 = _patch_pullback_last_bar(_make_trend_df(100, start=72.0, step=0.08, spread_hl=0.28), "BUY", body_atr_mult=0.9)
+        o_last = float(df_m15["open"].iloc[-1])
+        c_last = float(df_m15["close"].iloc[-1])
+        expected_25 = round(c_last - 0.25 * (c_last - o_last), 3)
+
+        quote = LiveSymbolQuote(
+            symbol="USOILm", bid=c_last, ask=c_last + 0.014, spread_points=14.0,
+            digits=3, point=0.001, tick_size=0.001, tick_value=1.0,
+            min_lot=0.01, max_lot=10.0, lot_step=0.01,
+        )
+        order = strat.evaluate(MarketDataBundle("USOILm", str(df_m15.index[-1]), df_m15, df_h1, df_h4),
+                               get_symbol_config("USOILm"), self.acc_small, quote)
+        self.assertIsNotNone(order)
+        self.assertAlmostEqual(order.price, expected_25, places=3)
+        self.assertGreaterEqual(order.price - order.sl, 0.30 - 1e-6)
+        self.assertIn("25%", " ".join(order.reasons))
+
+        # Biên độ M15 siêu mỏng (SL ~ 0.22 < 0.30) -> V4.3 PHẢI CHẶN (không nhân 0.70 như bản cũ)
+        df_thin = _patch_pullback_last_bar(_make_trend_df(100, start=72.0, step=0.03, spread_hl=0.12), "BUY", body_atr_mult=0.6)
+        thin_c = float(df_thin["close"].iloc[-1])
+        thin_q = LiveSymbolQuote(
+            symbol="USOILm", bid=thin_c, ask=thin_c + 0.014, spread_points=14.0,
+            digits=3, point=0.001, tick_size=0.001, tick_value=1.0,
+            min_lot=0.01, max_lot=10.0, lot_step=0.01,
+        )
+        self.assertIsNone(
+            strat.evaluate(MarketDataBundle("USOILm", str(df_thin.index[-1]), df_thin, df_h1, df_h4),
+                           get_symbol_config("USOILm"), self.acc_small, thin_q)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

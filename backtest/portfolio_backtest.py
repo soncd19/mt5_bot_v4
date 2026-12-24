@@ -117,6 +117,7 @@ def precompute_signals(
         h4_e21 = calculate_ema(dfh4["close"], 21).to_numpy()
         h4_e50 = calculate_ema(dfh4["close"], 50).to_numpy()
         h1_c = dfh1["close"].to_numpy()
+        h1_e9 = calculate_ema(dfh1["close"], 9).to_numpy()
         h1_e21 = calculate_ema(dfh1["close"], 21).to_numpy()
         h1_e50 = calculate_ema(dfh1["close"], 50).to_numpy()
         h1_atr = calculate_atr(dfh1, 14).to_numpy()
@@ -136,7 +137,7 @@ def precompute_signals(
         vol_avg = df15["volume"].rolling(20).mean().to_numpy()
 
         ah4 = align_htf(df15, dfh4, 240, {"c": h4_c, "e21": h4_e21, "e50": h4_e50})
-        ah1 = align_htf(df15, dfh1, 60, {"c": h1_c, "e21": h1_e21, "e50": h1_e50, "atr": h1_atr, "adx": h1_adx})
+        ah1 = align_htf(df15, dfh1, 60, {"c": h1_c, "e9": h1_e9, "e21": h1_e21, "e50": h1_e50, "atr": h1_atr, "adx": h1_adx})
 
         is_btc = "BTC" in sym.upper()
         is_oil = "OIL" in sym.upper()
@@ -147,6 +148,14 @@ def precompute_signals(
         h4_s = (ah4["c"] < ah4["e21"]) & ((ah4["e21"] < ah4["e50"]) if h4_strict else True)
         h1_b = (ah1["c"] > ah1["e21"]) & (ah1["e21"] > ah1["e50"])
         h1_s = (ah1["c"] < ah1["e21"]) & (ah1["e21"] < ah1["e50"])
+        # V4.3: Riêng XAUUSDm PB dùng H1 FastFlip + lực đóng cửa nến IBS >= 0.70
+        xau_h1_b = (ah1["c"] > ah1["e21"]) & (ah1["c"] > ah1["e50"]) & (ah1["e9"] > ah1["e21"])
+        xau_h1_s = (ah1["c"] < ah1["e21"]) & (ah1["c"] < ah1["e50"]) & (ah1["e9"] < ah1["e21"])
+        bar_rng = np.maximum(1e-9, h - l)
+        pb_h1_b = xau_h1_b if is_xau else h1_b
+        pb_h1_s = xau_h1_s if is_xau else h1_s
+        pb_ibs_b = (((c - l) / bar_rng) >= 0.70) if is_xau else np.ones(len(df15), dtype=bool)
+        pb_ibs_s = (((h - c) / bar_rng) >= 0.70) if is_xau else np.ones(len(df15), dtype=bool)
 
         min_sl = sym_cfg.min_sl_points
         max_sl = 650.0 if is_btc else sym_cfg.max_sl_points  # Kẹp tài khoản nhỏ < $150 cho BTC
@@ -157,8 +166,8 @@ def precompute_signals(
         di_s = (mdi > pdi) if not is_xau else np.ones(len(df15), dtype=bool)
         oil_ext = (np.abs(ah1["c"] - ah1["e21"]) <= 2.0 * ah1["atr"]) if is_oil else np.ones(len(df15), dtype=bool)
 
-        pb_b = h4_b & h1_b & oil_ext & (adx >= min_adx) & di_b & (e21 > e50) & (np.minimum(l, lp) <= e21 + 0.25 * atr) & (c > e21) & (c > o) & (c > hp) & ((c - o) >= 0.35 * atr)
-        pb_s = h4_s & h1_s & oil_ext & (adx >= min_adx) & di_s & (e21 < e50) & (np.maximum(h, hp) >= e21 - 0.25 * atr) & (c < e21) & (c < o) & (c < lp) & ((o - c) >= 0.35 * atr)
+        pb_b = h4_b & pb_h1_b & oil_ext & (adx >= min_adx) & di_b & pb_ibs_b & (e21 > e50) & (np.minimum(l, lp) <= e21 + 0.25 * atr) & (c > e21) & (c > o) & (c > hp) & ((c - o) >= 0.35 * atr)
+        pb_s = h4_s & pb_h1_s & oil_ext & (adx >= min_adx) & di_s & pb_ibs_s & (e21 < e50) & (np.maximum(h, hp) >= e21 - 0.25 * atr) & (c < e21) & (c < o) & (c < lp) & ((o - c) >= 0.35 * atr)
 
         # Plugin 1: PullbackMarketStrategy
         if is_btc:
@@ -177,17 +186,19 @@ def precompute_signals(
                               np.maximum(sl_m * atr, (np.maximum(h, hp) - c) + 0.25 * atr))
             pb_dir[(pb_sld < min_sl) | (pb_sld > max_sl)] = 0
 
-        # Plugin 2: RetraceLimitStrategy (40% retrace, TTL 30m + V4.1 Anti-Chase trên USOILm)
+        # Plugin 2: RetraceLimitStrategy (V4.3: USOILm hồi nông 25% + sàn SL cứng 0.30; ETHUSDm hồi 40% + sàn 7.0)
         oil_lim_ok = (
             (ah1["adx"] >= 20.0) & (np.abs(c - e21) <= 2.2 * atr)
             if is_oil
             else np.ones(len(df15), dtype=bool)
         )
+        eff_retrace = 0.25 if is_oil else 0.40
+        min_sl_lim = min_sl if is_oil else (min_sl * 0.70)
         lim_dir = np.where(pb_b & oil_lim_ok, 1, np.where(pb_s & oil_lim_ok, -1, 0))
-        lim_ep = np.where(lim_dir == 1, c - 0.40 * (c - o), c + 0.40 * (o - c))
+        lim_ep = np.where(lim_dir == 1, c - eff_retrace * (c - o), c + eff_retrace * (o - c))
         lim_sl_raw = np.where(lim_dir == 1, np.minimum(l, lp) - 0.25 * atr, np.maximum(h, hp) + 0.25 * atr)
         lim_sld = np.maximum(1.25 * atr, np.abs(lim_ep - lim_sl_raw))
-        lim_dir[(lim_sld < min_sl * 0.70) | (lim_sld > max_sl)] = 0
+        lim_dir[(lim_sld < min_sl_lim) | (lim_sld > max_sl)] = 0
 
         # Plugin 3: DonchianBreakoutStrategy (V4.1: H1 strict + H1 ADX>=20 + H1_ext<=2.0 ATR + OIL H4 align)
         brk_h1_ext = np.abs(ah1["c"] - ah1["e21"]) <= 2.0 * ah1["atr"]

@@ -50,7 +50,7 @@ from strategies.base import StrategyOrder
 from strategies.news_breakout_5m import NewsBreakout5mStrategy
 
 VN_TZ = timezone(timedelta(hours=7))
-BUILD_ID = "v4.2-news-breakout"
+BUILD_ID = "v4.3-entry-quality"
 
 
 def setup_logging(env_name: str, data_dir: str = "logs") -> logging.Logger:
