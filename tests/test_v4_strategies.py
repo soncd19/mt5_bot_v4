@@ -218,7 +218,8 @@ class TestV4Strategies(unittest.TestCase):
     def test_eth_retrace_limit_min_lot_0_10(self):
         strat = RetraceLimitStrategy(self.rm)
         df_h4 = _make_trend_df(100, start=2100.0, step=8.0, spread_hl=20.0, freq="4h")
-        df_h1 = _make_trend_df(100, start=2300.0, step=5.0, spread_hl=15.0, freq="1h")
+        # H1 tăng đều chưa giãn quá 2.0 ATR_H1 (step=3.0, spread_hl=22.0 -> |C-E21| ~ 30 <= 2.0*23)
+        df_h1 = _make_trend_df(100, start=2300.0, step=3.0, spread_hl=22.0, freq="1h")
         df_m15 = _patch_pullback_last_bar(_make_trend_df(100, start=2400.0, step=3.0, spread_hl=10.0), "BUY", body_atr_mult=0.9)
         last_c = float(df_m15["close"].iloc[-1])
 
@@ -236,6 +237,14 @@ class TestV4Strategies(unittest.TestCase):
         self.assertEqual(order.exit_policy, EXIT_HOLD_TO_TP)
         self.assertEqual(order.comment, "V4_ETH_LIM")
         self.assertLessEqual(order.risk_usd, 5.0)
+
+        # V4.3 Anti-Chase trên ETHUSDm: chặn buy đỉnh khi H1 đã giãn > 2.0 ATR_H1
+        df_h1_stretched = df_h1.copy()
+        df_h1_stretched.iloc[-1, df_h1_stretched.columns.get_loc("close")] += 80.0
+        self.assertIsNone(
+            strat.evaluate(MarketDataBundle("ETHUSDm", str(df_m15.index[-1]), df_m15, df_h1_stretched, df_h4),
+                           get_symbol_config("ETHUSDm"), self.acc_small, quote)
+        )
 
     def test_jp225_donchian_breakout_without_h4_and_filters(self):
         strat = DonchianBreakoutStrategy(self.rm)
