@@ -246,6 +246,22 @@ class TestV4Strategies(unittest.TestCase):
                            get_symbol_config("ETHUSDm"), self.acc_small, quote)
         )
 
+        # V4.3: Chặn ETHUSDm khi H1 đi ngang (H1 ADX < 20)
+        df_h1_flat = df_h1.copy()
+        base_eth = float(df_h1_flat["close"].iloc[45])
+        for k in range(46, len(df_h1_flat)):
+            up = (k % 2 == 0)
+            df_h1_flat.iloc[k, df_h1_flat.columns.get_loc("open")] = base_eth
+            df_h1_flat.iloc[k, df_h1_flat.columns.get_loc("close")] = base_eth + (2.0 if up else -1.5)
+            df_h1_flat.iloc[k, df_h1_flat.columns.get_loc("high")] = base_eth + (18.0 if up else 12.0)
+            df_h1_flat.iloc[k, df_h1_flat.columns.get_loc("low")] = base_eth - (12.0 if up else 18.0)
+        df_h1_flat.iloc[-1, df_h1_flat.columns.get_loc("close")] = float(calculate_ema(df_h1_flat["close"], 21).iloc[-1]) + 5.0
+        self.assertLess(float(calculate_adx(df_h1_flat, 14)[0].iloc[-1]), 20.0)
+        self.assertIsNone(
+            strat.evaluate(MarketDataBundle("ETHUSDm", str(df_m15.index[-1]), df_m15, df_h1_flat, df_h4),
+                           get_symbol_config("ETHUSDm"), self.acc_small, quote)
+        )
+
     def test_jp225_donchian_breakout_without_h4_and_filters(self):
         strat = DonchianBreakoutStrategy(self.rm)
         # H1 tăng đều nhưng chưa giãn quá 2.0 ATR_H1 (step=20, spread_hl=220 -> |C-E21| ~ 200 <= 2.0*220)

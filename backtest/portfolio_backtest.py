@@ -186,16 +186,16 @@ def precompute_signals(
                               np.maximum(sl_m * atr, (np.maximum(h, hp) - c) + 0.25 * atr))
             pb_dir[(pb_sld < min_sl) | (pb_sld > max_sl)] = 0
 
-        # Plugin 2: RetraceLimitStrategy (V4.3: H1_ext <= 2.0 ATR cả USOILm & ETHUSDm; USOILm hồi nông 25% + SL >= 0.30; ETH 40% + SL >= 7.0)
-        lim_h1_ext = np.abs(ah1["c"] - ah1["e21"]) <= 2.0 * ah1["atr"]
+        # Plugin 2: RetraceLimitStrategy (V4.3: H1_ext <= 2.0 ATR & H1 ADX >= 20 cả USOILm & ETHUSDm; USOILm hồi 25% + SL >= 0.30; ETH 40% + SL >= 7.0)
+        lim_h1_ok = (np.abs(ah1["c"] - ah1["e21"]) <= 2.0 * ah1["atr"]) & (ah1["adx"] >= 20.0)
         oil_lim_ok = (
-            (ah1["adx"] >= 20.0) & (np.abs(c - e21) <= 2.2 * atr)
+            (np.abs(c - e21) <= 2.2 * atr)
             if is_oil
             else np.ones(len(df15), dtype=bool)
         )
         eff_retrace = 0.25 if is_oil else 0.40
         min_sl_lim = min_sl if is_oil else (min_sl * 0.70)
-        lim_dir = np.where(pb_b & lim_h1_ext & oil_lim_ok, 1, np.where(pb_s & lim_h1_ext & oil_lim_ok, -1, 0))
+        lim_dir = np.where(pb_b & lim_h1_ok & oil_lim_ok, 1, np.where(pb_s & lim_h1_ok & oil_lim_ok, -1, 0))
         lim_ep = np.where(lim_dir == 1, c - eff_retrace * (c - o), c + eff_retrace * (o - c))
         lim_sl_raw = np.where(lim_dir == 1, np.minimum(l, lp) - 0.25 * atr, np.maximum(h, hp) + 0.25 * atr)
         lim_sld = np.maximum(1.25 * atr, np.abs(lim_ep - lim_sl_raw))

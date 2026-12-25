@@ -7,7 +7,7 @@ Săn Pullback xác nhận trên M15 và ĐẶT LỆNH CHỜ LIMIT hồi lại th
 - Khắc phục chi phí spread/slippage trên Dầu (USOILm) & Ethereum (ETHUSDm), nâng RR lên 2.5R.
 - USOILm : H4 Close vs EMA21 + H1 Strict + H1 ADX >= 20 + |H1_C - E21| <= 2.0 ATR_H1 + M15 ADX >= 20 + DI align
            + |M15_C - E21| <= 2.2 ATR_M15 (V4.1 Anti-Chase) + V4.3 hồi nông 25% LIMIT & sàn SL cứng >= 0.30 -> TP 2.5R, BE >= +1.0R.
-- ETHUSDm: H4 Strict + H1 Strict + |H1_C - E21| <= 2.0 ATR_H1 (V4.3 Anti-Chase) + M15 ADX >= 18 + DI align -> 40% LIMIT (SL >= 7.0), TP 2.5R, Hold-to-TP (rủi ro 0.10L ~$1.4-$4.5).
+- ETHUSDm: H4 Strict + H1 Strict + H1 ADX >= 20 + |H1_C - E21| <= 2.0 ATR_H1 (V4.3) + M15 ADX >= 18 + DI align -> 40% LIMIT (SL >= 7.0), TP 2.5R, Hold-to-TP (rủi ro 0.10L ~$1.4-$4.5).
 """
 
 import logging
@@ -71,16 +71,15 @@ class RetraceLimitStrategy(BaseStrategy):
         if not ((h4_buy and h1_buy) or (h4_sell and h1_sell)):
             return None
 
-        # V4.3 Anti-Chase đồng bộ cho toàn bộ RetraceLimit (USOILm & ETHUSDm): chặn buy đỉnh / sell đáy khi H1 giãn > 2.0 ATR_H1
+        # V4.3 Anti-Chase đồng bộ cho toàn bộ RetraceLimit (USOILm & ETHUSDm):
+        # 1) Chặn buy đỉnh / sell đáy khi H1 giãn > 2.0 ATR_H1
+        # 2) Yêu cầu H1 thực sự có xu hướng (H1 ADX >= 20.0) chống vào lệnh khi H1 đi ngang
         h1_atr = float(calculate_atr(df_h1, 14).iloc[-1])
         if pd.isna(h1_atr) or h1_atr <= 0 or abs(h1_c - h1_e21) > 2.0 * h1_atr:
             return None
-
-        if is_oil:
-            # V4.1 Anti-Chase: Yêu cầu H1 thực sự có xu hướng (chặn phiên Á / sideway H1 ADX yếu)
-            h1_adx = float(calculate_adx(df_h1, 14)[0].iloc[-1])
-            if pd.isna(h1_adx) or h1_adx < 20.0:
-                return None
+        h1_adx = float(calculate_adx(df_h1, 14)[0].iloc[-1])
+        if pd.isna(h1_adx) or h1_adx < 20.0:
+            return None
 
         e21 = self.last_ema(df_m15["close"], 21)
         e50 = self.last_ema(df_m15["close"], 50)
